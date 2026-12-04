@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { QUICK_ADD_TEMPLATES, QuickAddTemplate, UserSettings } from '../types.ts';
 import { ReminderInput } from '../lib/firestoreService.ts';
+import { isValidIsoDate } from '../lib/dateUtils.ts';
 
 interface QuickAddModalProps {
   open: boolean;
@@ -25,6 +26,14 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState(todayIso);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setDueDate(todayIso);
+      setError(null);
+    }
+  }, [open, todayIso]);
 
   if (!open) return null;
 
@@ -36,7 +45,16 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !dueDate) return;
+    if (saving) return;
+    setError(null);
+    if (!title.trim()) {
+      setError('Please enter a reminder title.');
+      return;
+    }
+    if (!isValidIsoDate(dueDate)) {
+      setError('Please select a valid due date.');
+      return;
+    }
     setSaving(true);
     try {
       await onQuickSave({
@@ -48,6 +66,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         currency: settings.currency,
         dueDate,
         dueTime: settings.defaultReminderTime,
+        timezone: settings.timezone,
         priority: selectedTpl.priority,
         repeatFrequency: selectedTpl.repeatFrequency,
         customIntervalDays: 0,
@@ -61,6 +80,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       });
       setAmount('');
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save reminder.');
     } finally {
       setSaving(false);
     }
@@ -100,6 +121,14 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          {error && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {error}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Title *</label>
             <input

@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CalendarPullChange,
   CustomCategory,
   DEFAULT_USER_SETTINGS,
   DeviceRecord,
@@ -33,8 +34,10 @@ import {
   UserProfile,
   UserSettings,
 } from './types.ts';
-import { auth } from './lib/firebase.ts';
+import { auth, classifyFirestoreError } from './lib/firebase.ts';
+import { consumeRedirectAuthResult } from './lib/authHelpers.ts';
 import {
+  applyPulledCalendarChange,
   completeReminderAndHandleRecurrence,
   createCustomCategory,
   createPaymentRecord,
@@ -49,6 +52,7 @@ import {
   ReminderInput,
   reopenReminder,
   restoreUserBackupJson,
+  RestoreProgress,
   retryNotificationLog,
   runSevenDayEngineSync,
   snoozeNotificationLog,
@@ -68,21 +72,27 @@ import {
   updateUserSettingsData,
 } from './lib/firestoreService.ts';
 import {
+  acceptCalendarAccessToken,
+  BulkSyncProgress,
   CalendarSyncState,
   connectGoogleCalendarWithPopup,
+  deriveGlobalSyncStatus,
   disconnectGoogleCalendar,
   getCalendarSyncState,
   hasActiveCalendarToken,
   initCalendarSyncLifecycleListeners,
   markCalendarNeedsReconnect,
+  pullChangesFromGoogleCalendar,
   reconcilePendingCalendarSyncs,
   registerCalendarSyncContext,
   removeAllMyReminderCalendarEvents,
   resetCalendarSyncOnSignOut,
+  resyncAllRemindersWithCalendar,
   subscribeCalendarSyncState,
   syncAllRemindersToCalendar,
 } from './lib/googleCalendar.ts';
 import { diffCalendarDays, getTodayInTimezone } from './lib/reminderEngine.ts';
+import { useOnlineStatus } from './hooks/useOnlineStatus.ts';
 import { AuthGate } from './components/AuthGate.tsx';
 import { CalendarPage } from './components/CalendarPage.tsx';
 import { DashboardPage } from './components/DashboardPage.tsx';
@@ -92,6 +102,7 @@ import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PaymentsPage } from './components/PaymentsPage.tsx';
 import { ProfileSettingsPage } from './components/ProfileSettingsPage.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner.tsx';
 import { QuickAddModal } from './components/QuickAddModal.tsx';
 import { ReminderFormPage } from './components/ReminderFormPage.tsx';
 import { RemindersListPage } from './components/RemindersListPage.tsx';
@@ -134,8 +145,10 @@ const NAV_GROUPS: NavGroup[] = [
 ];
 
 function MyReminderWorkspace() {
+  const isOnline = useOnlineStatus();
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<UserSettings>({ ownerId: '', ...DEFAULT_USER_SETTINGS });
@@ -162,15 +175,65 @@ function MyReminderWorkspace() {
   const engineRunningRef = useRef(false);
   const initialBackfillDoneRef = useRef(false);
   const reconnectCheckedRef = useRef(false);
+  const authSessionIdRef = useRef(0);
+  const lastListenerToastAtRef = useRef(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 4000);
+    }, 4500);
   }, []);
 
-  // Install calendar online/focus/BroadcastChannel listeners and subscribe to state machine
+  const showFriendlyError = useCallback(
+    (err: unknown, fallback: string) => {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const { userMessage } = classifyFirestoreError(err);
+      showToast(userMessage || (err instanceof Error ? err.message : fallback));
+    },
+    [showToast]
+  );
+
+  // Global unhandled promise rejection listener (sanitizes tokens and surfaces a safe toast)
+  useEffect(() => {
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      if (reason instanceof DOMException && reason.name === 'AbortError') {
+        event.preventDefault();
+        return;
+      }
+      const rawMsg = reason instanceof Error ? reason.message : String(reason || '');
+      const clean = rawMsg
+        .replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [redacted]')
+        .replace(/ya29\.[A-Za-z0-9._\-]+/gi, '[redacted]')
+        .slice(0, 180);
+      console.error('Unhandled promise rejection:', clean);
+      showToast('An unexpected background error occurred. Your local data is safe.');
+      event.preventDefault();
+    };
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => window.removeEventListener('unhandledrejection', onUnhandledRejection);
+  }, [showToast]);
+
+  // Complete any in-flight Google OAuth signInWithRedirect / reauthenticateWithRedirect on app load
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const outcome = await consumeRedirectAuthResult();
+      if (cancelled) return;
+      if (outcome.error) {
+        setRedirectAuthError(outcome.error);
+      }
+      if (outcome.accessToken) {
+        await acceptCalendarAccessToken(outcome.accessToken, outcome.user?.email ?? null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Install calendar online/focus/visibilitychange/BroadcastChannel listeners and subscribe to state machine
   useEffect(() => {
     initCalendarSyncLifecycleListeners();
     return subscribeCalendarSyncState(setCalendarState);
@@ -202,11 +265,20 @@ function MyReminderWorkspace() {
     apply(settings.theme);
   }, [settings.theme]);
 
-  // Listen for Firebase Auth state & wire real-time Firestore listeners
+  // Listen for Firebase Auth state & wire real-time Firestore listeners safely (race-proof)
   useEffect(() => {
     let unsubs: (() => void)[] = [];
 
+    const onListenerError = (friendlyMessage: string) => {
+      const now = Date.now();
+      if (now - lastListenerToastAtRef.current > 8000) {
+        lastListenerToastAtRef.current = now;
+        showToast(friendlyMessage);
+      }
+    };
+
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      const sessionId = ++authSessionIdRef.current;
       unsubs.forEach((u) => u());
       unsubs = [];
 
@@ -227,28 +299,37 @@ function MyReminderWorkspace() {
         return;
       }
 
+      setRedirectAuthError(null);
       try {
         await ensureUserBootstrap(user);
       } catch (err) {
-        console.error('Bootstrap error:', err);
+        if (authSessionIdRef.current === sessionId) {
+          showFriendlyError(err, 'Could not initialize your workspace.');
+        }
+      }
+
+      // Guard against sign-out or account switch racing with ensureUserBootstrap
+      if (authSessionIdRef.current !== sessionId) {
+        return;
       }
 
       unsubs = [
-        subscribeUserProfile(user.uid, setProfile),
-        subscribeUserSettings(user.uid, setSettings),
-        subscribeReminders(user.uid, setReminders),
-        subscribePaymentHistory(user.uid, setPayments),
-        subscribeNotificationLogs(user.uid, setNotificationLogs),
-        subscribeCustomCategories(user.uid, setCustomCategories),
-        subscribeDevices(user.uid, setDevices),
+        subscribeUserProfile(user.uid, setProfile, onListenerError),
+        subscribeUserSettings(user.uid, setSettings, onListenerError),
+        subscribeReminders(user.uid, setReminders, onListenerError),
+        subscribePaymentHistory(user.uid, setPayments, onListenerError),
+        subscribeNotificationLogs(user.uid, setNotificationLogs, onListenerError),
+        subscribeCustomCategories(user.uid, setCustomCategories, onListenerError),
+        subscribeDevices(user.uid, setDevices, onListenerError),
       ];
     });
 
     return () => {
+      authSessionIdRef.current++;
       unsubAuth();
       unsubs.forEach((u) => u());
     };
-  }, []);
+  }, [showToast, showFriendlyError]);
 
   // After a page reload, Firebase Auth persists the user session while the Google Calendar OAuth
   // token is kept strictly in memory. Surface the one-click Reconnect banner without opening
@@ -326,10 +407,20 @@ function MyReminderWorkspace() {
   const handleSaveReminder = async (input: ReminderInput, existingId?: string) => {
     if (!authUser) return;
     if (existingId) {
-      await updateReminderDetails(authUser.uid, existingId, input, editingReminder);
-      showToast('Reminder updated and queued for Google Calendar sync.');
+      const outcome = await updateReminderDetails(
+        authUser.uid,
+        existingId,
+        input,
+        editingReminder,
+        settings.timezone
+      );
+      showToast(
+        outcome.conflictDetected && outcome.conflictNotice
+          ? outcome.conflictNotice
+          : 'Reminder updated and queued for Google Calendar sync.'
+      );
     } else {
-      await createReminder(authUser.uid, input);
+      await createReminder(authUser.uid, input, settings.timezone);
       showToast('Reminder created and synced across devices.');
     }
     setEditingReminder(null);
@@ -338,42 +429,62 @@ function MyReminderWorkspace() {
 
   const handleCompleteReminder = async (rem: Reminder) => {
     if (!authUser) return;
-    const { nextOccurrenceDate } = await completeReminderAndHandleRecurrence(
-      authUser.uid,
-      rem,
-      payments,
-      settings.timezone
-    );
-    if (nextOccurrenceDate) {
-      showToast(`Marked completed. Next recurring occurrence scheduled for ${nextOccurrenceDate}.`);
-    } else {
-      showToast(`"${rem.title}" marked completed.`);
+    try {
+      const { nextOccurrenceDate } = await completeReminderAndHandleRecurrence(
+        authUser.uid,
+        rem,
+        payments,
+        settings.timezone
+      );
+      if (nextOccurrenceDate) {
+        showToast(`Marked completed. Next recurring occurrence scheduled for ${nextOccurrenceDate}.`);
+      } else {
+        showToast(`"${rem.title}" marked completed.`);
+      }
+    } catch (err) {
+      showFriendlyError(err, 'Unable to complete reminder.');
     }
   };
 
   const handleReopenReminder = async (rem: Reminder) => {
     if (!authUser) return;
-    await reopenReminder(authUser.uid, rem);
-    showToast(`"${rem.title}" moved back to pending.`);
+    try {
+      await reopenReminder(authUser.uid, rem);
+      showToast(`"${rem.title}" moved back to pending.`);
+    } catch (err) {
+      showFriendlyError(err, 'Unable to reopen reminder.');
+    }
   };
 
   const handleDeleteReminder = async (rem: Reminder) => {
     if (!authUser) return;
-    await deleteReminderById(authUser.uid, rem.id);
-    showToast(`Deleted "${rem.title}".`);
+    try {
+      await deleteReminderById(authUser.uid, rem.id);
+      showToast(`Deleted "${rem.title}".`);
+    } catch (err) {
+      showFriendlyError(err, 'Unable to delete reminder.');
+    }
   };
 
   const handlePostponeReminder = async (rem: Reminder, days: number) => {
     if (!authUser) return;
-    const nextDate = await postponeReminder(authUser.uid, rem, days);
-    showToast(`Postponed "${rem.title}" to ${nextDate}.`);
+    try {
+      const nextDate = await postponeReminder(authUser.uid, rem, days);
+      showToast(`Postponed "${rem.title}" to ${nextDate}.`);
+    } catch (err) {
+      showFriendlyError(err, 'Unable to postpone reminder.');
+    }
   };
 
   const handleSnoozeReminder = async (rem: Reminder, hours: number) => {
     if (!authUser) return;
-    const until = new Date(Date.now() + hours * 3600_000).toISOString();
-    await snoozeReminder(authUser.uid, rem.id, until);
-    showToast(`Snoozed "${rem.title}" for ${hours} hours.`);
+    try {
+      const until = new Date(Date.now() + hours * 3600_000).toISOString();
+      await snoozeReminder(authUser.uid, rem.id, until);
+      showToast(`Snoozed "${rem.title}" for ${hours} hours.`);
+    } catch (err) {
+      showFriendlyError(err, 'Unable to snooze reminder.');
+    }
   };
 
   const handleConnectCalendar = async (): Promise<string> => {
@@ -400,6 +511,36 @@ function MyReminderWorkspace() {
         : 'All eligible reminders are already up to date.';
     showToast(msg);
     return msg;
+  };
+
+  const handleResyncAllCalendar = async (options?: {
+    onProgress?: (progress: BulkSyncProgress) => void;
+    signal?: AbortSignal;
+  }): Promise<string> => {
+    if (!authUser) return 'Please sign in first.';
+    const res = await resyncAllRemindersWithCalendar(authUser.uid, reminders, settings, options);
+    showToast(res.message);
+    return res.message;
+  };
+
+  const handlePullCalendarChanges = async (): Promise<{
+    ok: boolean;
+    changes: CalendarPullChange[];
+    message: string;
+  }> => {
+    if (!authUser) {
+      return { ok: false, changes: [], message: 'Please sign in first.' };
+    }
+    const res = await pullChangesFromGoogleCalendar(authUser.uid, reminders, settings);
+    showToast(res.message);
+    return res;
+  };
+
+  const handleApplyPulledCalendarChange = async (change: CalendarPullChange): Promise<void> => {
+    if (!authUser) return;
+    const rem = reminders.find((r) => r.id === change.reminderId);
+    if (!rem) return;
+    await applyPulledCalendarChange(authUser.uid, rem, change);
   };
 
   const handleRetryFailedCalendar = async (): Promise<string> => {
@@ -433,8 +574,15 @@ function MyReminderWorkspace() {
     if (!authUser) return;
     const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
     setSettings((prev) => ({ ...prev, theme: nextTheme }));
-    void updateUserSettingsData(authUser.uid, { theme: nextTheme });
+    void updateUserSettingsData(authUser.uid, { theme: nextTheme }).catch((err) =>
+      showFriendlyError(err, 'Unable to save theme preference.')
+    );
   };
+
+  const globalSyncStatus = useMemo(
+    () => deriveGlobalSyncStatus(calendarState, isOnline),
+    [calendarState, isOnline]
+  );
 
   const showReconnectBanner =
     settings.googleCalendarSyncEnabled !== false &&
@@ -457,7 +605,7 @@ function MyReminderWorkspace() {
   }
 
   if (!authUser) {
-    return <AuthGate />;
+    return <AuthGate initialError={redirectAuthError} />;
   }
 
   return (
@@ -589,6 +737,52 @@ function MyReminderWorkspace() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                if (globalSyncStatus === 'needs_reconnect') {
+                  void handleConnectCalendar();
+                } else {
+                  navigate('settings');
+                }
+              }}
+              className={`hidden md:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                globalSyncStatus === 'synced'
+                  ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                  : globalSyncStatus === 'syncing'
+                    ? 'border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
+                    : globalSyncStatus === 'needs_reconnect'
+                      ? 'border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+              title={
+                globalSyncStatus === 'needs_reconnect'
+                  ? 'Click to reconnect Google Calendar'
+                  : 'Google Calendar sync status'
+              }
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  globalSyncStatus === 'synced'
+                    ? 'bg-emerald-500'
+                    : globalSyncStatus === 'syncing'
+                      ? 'bg-blue-500 animate-pulse'
+                      : globalSyncStatus === 'needs_reconnect'
+                        ? 'bg-amber-500'
+                        : 'bg-slate-400'
+                }`}
+              />
+              <span>
+                {globalSyncStatus === 'synced'
+                  ? 'Synced'
+                  : globalSyncStatus === 'syncing'
+                    ? 'Syncing'
+                    : globalSyncStatus === 'needs_reconnect'
+                      ? 'Needs reconnect'
+                      : 'Offline'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleQuickTheme}
               className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               aria-label="Toggle dark mode"
@@ -661,204 +855,218 @@ function MyReminderWorkspace() {
           </div>
         )}
 
-        {/* Active Page Canvas */}
+        {/* Active Page Canvas (Per-Route Error Boundary) */}
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          {activePage === 'dashboard' && (
-            <DashboardPage
-              reminders={reminders}
-              notificationLogs={notificationLogs}
-              settings={settings}
-              todayIso={todayIso}
-              onNavigate={navigate}
-              onComplete={handleCompleteReminder}
-              onReopen={handleReopenReminder}
-              onEdit={(rem) => {
-                setEditingReminder(rem);
-                setActivePage('add-reminder');
-              }}
-              onDelete={handleDeleteReminder}
-              onPostpone={handlePostponeReminder}
-              onSnooze={handleSnoozeReminder}
-            />
-          )}
+          <ErrorBoundary key={activePage} section={activePage} inline>
+            {activePage === 'dashboard' && (
+              <DashboardPage
+                reminders={reminders}
+                notificationLogs={notificationLogs}
+                settings={settings}
+                todayIso={todayIso}
+                onNavigate={navigate}
+                onComplete={handleCompleteReminder}
+                onReopen={handleReopenReminder}
+                onEdit={(rem) => {
+                  setEditingReminder(rem);
+                  setActivePage('add-reminder');
+                }}
+                onDelete={handleDeleteReminder}
+                onPostpone={handlePostponeReminder}
+                onSnooze={handleSnoozeReminder}
+              />
+            )}
 
-          {activePage === 'add-reminder' && (
-            <ReminderFormPage
-              editingReminder={editingReminder}
-              prefillDate={prefillDate}
-              prefillIsPayment={prefillIsPayment}
-              todayIso={todayIso}
-              settings={settings}
-              customCategories={customCategories}
-              onSave={handleSaveReminder}
-              onCancel={() => {
-                setEditingReminder(null);
-                setActivePage('dashboard');
-              }}
-            />
-          )}
+            {activePage === 'add-reminder' && (
+              <ReminderFormPage
+                editingReminder={editingReminder}
+                prefillDate={prefillDate}
+                prefillIsPayment={prefillIsPayment}
+                todayIso={todayIso}
+                settings={settings}
+                customCategories={customCategories}
+                onSave={handleSaveReminder}
+                onCancel={() => {
+                  setEditingReminder(null);
+                  setActivePage('dashboard');
+                }}
+              />
+            )}
 
-          {(activePage === 'all-reminders' ||
-            activePage === 'upcoming' ||
-            activePage === 'overdue' ||
-            activePage === 'completed') && (
-            <RemindersListPage
-              mode={
-                activePage === 'all-reminders'
-                  ? 'all'
-                  : activePage === 'upcoming'
-                    ? 'upcoming'
-                    : activePage === 'overdue'
-                      ? 'overdue'
-                      : 'completed'
-              }
-              reminders={reminders}
-              settings={settings}
-              customCategories={customCategories}
-              todayIso={todayIso}
-              globalSearch={globalSearch}
-              onAddNew={() => navigate('add-reminder')}
-              onComplete={handleCompleteReminder}
-              onReopen={handleReopenReminder}
-              onEdit={(rem) => {
-                setEditingReminder(rem);
-                setActivePage('add-reminder');
-              }}
-              onDelete={handleDeleteReminder}
-              onPostpone={handlePostponeReminder}
-              onSnooze={handleSnoozeReminder}
-            />
-          )}
-
-          {(activePage === 'calendar' || activePage === 'weekly') && (
-            <CalendarPage
-              mode={activePage === 'calendar' ? 'monthly' : 'weekly'}
-              reminders={reminders}
-              settings={settings}
-              todayIso={todayIso}
-              initialSelectedDate={calendarFocusDate}
-              onAddOnDate={(iso) => navigate('add-reminder', { prefillDate: iso })}
-              onComplete={handleCompleteReminder}
-              onReopen={handleReopenReminder}
-              onEdit={(rem) => {
-                setEditingReminder(rem);
-                setActivePage('add-reminder');
-              }}
-              onDelete={handleDeleteReminder}
-              onPostpone={handlePostponeReminder}
-              onSnooze={handleSnoozeReminder}
-            />
-          )}
-
-          {activePage === 'payments' && (
-            <PaymentsPage
-              payments={payments}
-              settings={settings}
-              todayIso={todayIso}
-              onCreatePayment={async (input) => {
-                await createPaymentRecord(authUser.uid, input);
-                showToast('Payment recorded.');
-              }}
-              onUpdatePayment={async (id, input) => {
-                await updatePaymentRecord(authUser.uid, id, input);
-                showToast('Payment updated.');
-              }}
-              onTogglePaid={async (pay, nextStatus) => {
-                await togglePaymentRecordStatus(
-                  authUser.uid,
-                  pay.id,
-                  nextStatus,
-                  todayIso,
-                  pay.paymentReference
-                );
-                showToast(
-                  nextStatus === 'paid'
-                    ? `Marked "${pay.title}" as paid.`
-                    : `Marked "${pay.title}" as pending.`
-                );
-              }}
-              onDeletePayment={async (id) => {
-                await deletePaymentRecordById(authUser.uid, id);
-                showToast('Payment record deleted.');
-              }}
-            />
-          )}
-
-          {activePage === 'notifications' && (
-            <NotificationsPage
-              logs={notificationLogs}
-              settings={settings}
-              calendarState={calendarState}
-              onRunEngineNow={runEngineNow}
-              onConnectCalendar={handleConnectCalendar}
-              onSyncAllCalendar={handleSyncAllCalendar}
-              onMarkRead={async (logId) => {
-                await markNotificationRead(authUser.uid, logId, true);
-              }}
-              onMarkAllRead={async () => {
-                for (const l of notificationLogs.filter((n) => !n.read)) {
-                  await markNotificationRead(authUser.uid, l.id, true);
+            {(activePage === 'all-reminders' ||
+              activePage === 'upcoming' ||
+              activePage === 'overdue' ||
+              activePage === 'completed') && (
+              <RemindersListPage
+                mode={
+                  activePage === 'all-reminders'
+                    ? 'all'
+                    : activePage === 'upcoming'
+                      ? 'upcoming'
+                      : activePage === 'overdue'
+                        ? 'overdue'
+                        : 'completed'
                 }
-                showToast('All notifications marked read.');
-              }}
-              onSnoozeLog={async (logId, hours) => {
-                const until = new Date(Date.now() + hours * 3600_000).toISOString();
-                await snoozeNotificationLog(authUser.uid, logId, until);
-                showToast('Notification snoozed.');
-              }}
-              onRetryLog={async (log) => {
-                const res = await retryNotificationLog(authUser.uid, log);
-                showToast(res.detail);
-              }}
-            />
-          )}
+                reminders={reminders}
+                settings={settings}
+                customCategories={customCategories}
+                todayIso={todayIso}
+                globalSearch={globalSearch}
+                onAddNew={() => navigate('add-reminder')}
+                onComplete={handleCompleteReminder}
+                onReopen={handleReopenReminder}
+                onEdit={(rem) => {
+                  setEditingReminder(rem);
+                  setActivePage('add-reminder');
+                }}
+                onDelete={handleDeleteReminder}
+                onPostpone={handlePostponeReminder}
+                onSnooze={handleSnoozeReminder}
+              />
+            )}
 
-          {activePage === 'reports' && (
-            <ReportsPage
-              reminders={reminders}
-              payments={payments}
-              settings={settings}
-              todayIso={todayIso}
-            />
-          )}
+            {(activePage === 'calendar' || activePage === 'weekly') && (
+              <CalendarPage
+                mode={activePage === 'calendar' ? 'monthly' : 'weekly'}
+                reminders={reminders}
+                settings={settings}
+                todayIso={todayIso}
+                initialSelectedDate={calendarFocusDate}
+                onAddOnDate={(iso) => navigate('add-reminder', { prefillDate: iso })}
+                onComplete={handleCompleteReminder}
+                onReopen={handleReopenReminder}
+                onEdit={(rem) => {
+                  setEditingReminder(rem);
+                  setActivePage('add-reminder');
+                }}
+                onDelete={handleDeleteReminder}
+                onPostpone={handlePostponeReminder}
+                onSnooze={handleSnoozeReminder}
+              />
+            )}
 
-          {(activePage === 'profile' || activePage === 'settings') && (
-            <ProfileSettingsPage
-              mode={activePage}
-              profile={profile}
-              settings={settings}
-              devices={devices}
-              customCategories={customCategories}
-              reminders={reminders}
-              payments={payments}
-              calendarState={calendarState}
-              onSaveProfile={async (updates) => {
-                await updateUserProfileData(authUser.uid, updates);
-              }}
-              onSaveSettings={async (updates) => {
-                await updateUserSettingsData(authUser.uid, updates);
-              }}
-              onAddCategory={async (name, kind, color) => {
-                await createCustomCategory(authUser.uid, name, kind, color);
-              }}
-              onDeleteCategory={async (id) => {
-                await deleteCustomCategory(authUser.uid, id);
-              }}
-              onRemoveDevice={async (id) => {
-                await deleteDeviceRecord(authUser.uid, id);
-              }}
-              onRestoreBackup={(jsonText) => restoreUserBackupJson(authUser.uid, jsonText)}
-              onConnectCalendar={handleConnectCalendar}
-              onSyncAllCalendar={handleSyncAllCalendar}
-              onRetryFailedCalendar={handleRetryFailedCalendar}
-              onDisconnectCalendar={disconnectGoogleCalendar}
-              onRemoveAllCalendarEvents={handleRemoveAllCalendarEvents}
-              onSignOut={async () => {
-                resetCalendarSyncOnSignOut();
-                await signOut(auth);
-              }}
-            />
-          )}
+            {activePage === 'payments' && (
+              <PaymentsPage
+                payments={payments}
+                settings={settings}
+                todayIso={todayIso}
+                onCreatePayment={async (input) => {
+                  await createPaymentRecord(authUser.uid, input);
+                  showToast('Payment recorded.');
+                }}
+                onUpdatePayment={async (id, input) => {
+                  await updatePaymentRecord(authUser.uid, id, input);
+                  showToast('Payment updated.');
+                }}
+                onTogglePaid={async (pay, nextStatus) => {
+                  await togglePaymentRecordStatus(
+                    authUser.uid,
+                    pay.id,
+                    nextStatus,
+                    todayIso,
+                    pay.paymentReference
+                  );
+                  showToast(
+                    nextStatus === 'paid'
+                      ? `Marked "${pay.title}" as paid.`
+                      : `Marked "${pay.title}" as pending.`
+                  );
+                }}
+                onDeletePayment={async (id) => {
+                  await deletePaymentRecordById(authUser.uid, id);
+                  showToast('Payment record deleted.');
+                }}
+              />
+            )}
+
+            {activePage === 'notifications' && (
+              <NotificationsPage
+                logs={notificationLogs}
+                settings={settings}
+                calendarState={calendarState}
+                onRunEngineNow={runEngineNow}
+                onConnectCalendar={handleConnectCalendar}
+                onSyncAllCalendar={handleSyncAllCalendar}
+                onMarkRead={async (logId) => {
+                  await markNotificationRead(authUser.uid, logId, true);
+                }}
+                onMarkAllRead={async () => {
+                  for (const l of notificationLogs.filter((n) => !n.read)) {
+                    await markNotificationRead(authUser.uid, l.id, true);
+                  }
+                  showToast('All notifications marked read.');
+                }}
+                onSnoozeLog={async (logId, hours) => {
+                  const until = new Date(Date.now() + hours * 3600_000).toISOString();
+                  await snoozeNotificationLog(authUser.uid, logId, until);
+                  showToast('Notification snoozed.');
+                }}
+                onRetryLog={async (log) => {
+                  const res = await retryNotificationLog(authUser.uid, log);
+                  showToast(res.detail);
+                }}
+              />
+            )}
+
+            {activePage === 'reports' && (
+              <ReportsPage
+                reminders={reminders}
+                payments={payments}
+                settings={settings}
+                todayIso={todayIso}
+              />
+            )}
+
+            {(activePage === 'profile' || activePage === 'settings') && (
+              <ProfileSettingsPage
+                mode={activePage}
+                profile={profile}
+                settings={settings}
+                devices={devices}
+                customCategories={customCategories}
+                reminders={reminders}
+                payments={payments}
+                calendarState={calendarState}
+                onSaveProfile={async (updates) => {
+                  await updateUserProfileData(authUser.uid, updates);
+                }}
+                onSaveSettings={async (updates) => {
+                  await updateUserSettingsData(authUser.uid, updates);
+                }}
+                onAddCategory={async (name, kind, color) => {
+                  await createCustomCategory(authUser.uid, name, kind, color);
+                }}
+                onDeleteCategory={async (id) => {
+                  await deleteCustomCategory(authUser.uid, id);
+                }}
+                onRemoveDevice={async (id) => {
+                  await deleteDeviceRecord(authUser.uid, id);
+                }}
+                onRestoreBackup={(
+                  jsonText: string,
+                  options?: { onProgress?: (progress: RestoreProgress) => void; signal?: AbortSignal }
+                ) =>
+                  restoreUserBackupJson(authUser.uid, jsonText, {
+                    settings,
+                    onProgress: options?.onProgress,
+                    signal: options?.signal,
+                  })
+                }
+                onConnectCalendar={handleConnectCalendar}
+                onSyncAllCalendar={handleSyncAllCalendar}
+                onResyncAllCalendar={handleResyncAllCalendar}
+                onPullCalendarChanges={handlePullCalendarChanges}
+                onApplyPulledCalendarChange={handleApplyPulledCalendarChange}
+                onRetryFailedCalendar={handleRetryFailedCalendar}
+                onDisconnectCalendar={disconnectGoogleCalendar}
+                onRemoveAllCalendarEvents={handleRemoveAllCalendarEvents}
+                onSignOut={async () => {
+                  resetCalendarSyncOnSignOut();
+                  await signOut(auth);
+                }}
+              />
+            )}
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -962,13 +1170,14 @@ function MyReminderWorkspace() {
         settings={settings}
         onClose={() => setQuickAddOpen(false)}
         onQuickSave={async (input) => {
-          await createReminder(authUser.uid, input);
+          await createReminder(authUser.uid, input, settings.timezone);
           showToast(`Added "${input.title}".`);
         }}
         onOpenFullForm={() => navigate('add-reminder')}
       />
 
       <OfflineIndicator />
+      <PWAUpdateBanner />
     </div>
   );
 }

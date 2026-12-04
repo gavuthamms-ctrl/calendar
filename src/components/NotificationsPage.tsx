@@ -44,41 +44,89 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   const [filterChannel, setFilterChannel] = useState<'all' | 'in_app' | 'browser'>('all');
 
   const requestBrowserPermission = async () => {
+    if (busyAction) return;
     if (typeof Notification === 'undefined') {
-      setStatusFeedback('Browser notifications are not supported in this environment.');
+      setStatusFeedback('Browser notifications are not supported in this browser. Google Calendar alerts still work.');
       return;
     }
-    const result = await Notification.requestPermission();
-    setBrowserPerm(result);
-    if (result === 'granted') {
-      new Notification('MyReminder Notifications Active', {
-        body: 'You will receive 7-day countdown reminders directly on this device.',
-        icon: '/pwa-192x192.png',
-      });
-      setStatusFeedback('Browser notifications granted and verified with a test alert.');
-    } else {
-      setStatusFeedback('Notification permission was not granted. You can enable it in browser site settings.');
+    if (Notification.permission === 'denied') {
+      setBrowserPerm('denied');
+      setStatusFeedback(
+        'Notifications are blocked for this site. Open your browser address-bar site settings → Notifications → Allow, then reload.'
+      );
+      return;
+    }
+    setBusyAction('browser');
+    try {
+      const result = await Notification.requestPermission();
+      setBrowserPerm(result);
+      if (result === 'granted') {
+        const title = 'MyReminder Notifications Active';
+        const options: NotificationOptions = {
+          body: 'You will receive 7-day countdown reminders directly on this device.',
+          icon: '/pwa-192x192.png',
+        };
+        try {
+          new Notification(title, options);
+        } catch {
+          if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.ready;
+            await reg.showNotification(title, options);
+          }
+        }
+        setStatusFeedback('Browser notifications granted and verified with a test alert.');
+      } else if (result === 'denied') {
+        setStatusFeedback(
+          'Notification permission was blocked. To re-enable later, open browser Site Settings → Notifications → Allow.'
+        );
+      } else {
+        setStatusFeedback('Notification permission prompt was dismissed.');
+      }
+    } catch (err) {
+      setStatusFeedback(
+        err instanceof Error ? err.message : 'Unable to request browser notification permission.'
+      );
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleRunEngine = async () => {
+    if (busyAction) return;
     setBusyAction('engine');
     setStatusFeedback(null);
     try {
       await onRunEngineNow();
       setStatusFeedback('7-day reminder engine check completed. Duplicate daily logs are automatically skipped.');
+    } catch (err) {
+      setStatusFeedback(err instanceof Error ? err.message : 'Failed to run 7-day reminder check.');
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleCalendarAction = async () => {
+    if (busyAction) return;
     setBusyAction('calendar');
     setStatusFeedback(null);
     try {
       const msg =
         calendarState.status === 'connected' ? await onSyncAllCalendar() : await onConnectCalendar();
       setStatusFeedback(msg);
+    } catch (err) {
+      setStatusFeedback(err instanceof Error ? err.message : 'Google Calendar action failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const runLogAction = async (key: string, fn: () => Promise<void>) => {
+    if (busyAction) return;
+    setBusyAction(key);
+    try {
+      await fn();
+    } catch (err) {
+      setStatusFeedback(err instanceof Error ? err.message : 'Unable to update notification log.');
     } finally {
       setBusyAction(null);
     }
@@ -114,8 +162,9 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
           {unreadCount > 0 && (
             <button
               type="button"
-              onClick={() => void onMarkAllRead()}
-              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+              disabled={busyAction !== null}
+              onClick={() => void runLogAction('mark_all', onMarkAllRead)}
+              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap cursor-pointer"
             >
               Mark All Read ({unreadCount})
             </button>
@@ -182,13 +231,23 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
             <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
               Permission: <strong className="capitalize text-slate-800 dark:text-slate-200">{browserPerm}</strong>
             </p>
+            {browserPerm === 'denied' && (
+              <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                Blocked in browser settings. Tap the lock icon in your address bar → Notifications → Allow.
+              </p>
+            )}
           </div>
           <button
             type="button"
-            onClick={requestBrowserPermission}
-            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            disabled={busyAction === 'browser'}
+            onClick={() => void requestBrowserPermission()}
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
           >
-            {browserPerm === 'granted' ? 'Send Browser Test Alert' : 'Enable Browser Alerts'}
+            {browserPerm === 'granted'
+              ? 'Send Browser Test Alert'
+              : browserPerm === 'denied'
+                ? 'How to Re-enable Alerts'
+                : 'Enable Browser Alerts'}
           </button>
         </div>
 
@@ -295,8 +354,9 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                   {!log.read && (
                     <button
                       type="button"
-                      onClick={() => void onMarkRead(log.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      disabled={busyAction !== null}
+                      onClick={() => void runLogAction(`read_${log.id}`, () => onMarkRead(log.id))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
                       Read
@@ -304,8 +364,9 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => void onSnoozeLog(log.id, 24)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    disabled={busyAction !== null}
+                    onClick={() => void runLogAction(`snooze_${log.id}`, () => onSnoozeLog(log.id, 24))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
                   >
                     <Clock className="w-3.5 h-3.5" />
                     Snooze 1d
@@ -313,8 +374,9 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                   {log.status !== 'sent' && (
                     <button
                       type="button"
-                      onClick={() => void onRetryLog(log)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 cursor-pointer"
+                      disabled={busyAction !== null}
+                      onClick={() => void runLogAction(`retry_${log.id}`, () => onRetryLog(log))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       Retry

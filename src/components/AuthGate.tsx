@@ -1,21 +1,49 @@
-import React, { useState } from 'react';
-import { BellRing, CalendarCheck2, CheckCircle2, ShieldCheck, Smartphone } from 'lucide-react';
-import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BellRing,
+  CalendarCheck2,
+  CheckCircle2,
+  ExternalLink,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react';
+import { detectInAppBrowser, signInWithGoogleSmart } from '../lib/authHelpers.ts';
 import { acceptCalendarAccessToken } from '../lib/googleCalendar.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
-export const AuthGate: React.FC = () => {
+interface AuthGateProps {
+  initialError?: string | null;
+}
+
+export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
+
+  const handleCopyCurrentUrl = async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof window !== 'undefined') {
+        await navigator.clipboard.writeText(window.location.href);
+        setCopiedUrl(true);
+        window.setTimeout(() => setCopiedUrl(false), 2500);
+      }
+    } catch {
+      // Clipboard unavailable in restricted webview
+    }
+  };
 
   const handleGoogleSignIn = async () => {
+    if (loading) return;
     setLoading(true);
     setError(null);
     try {
-      const result = await signInWithPopup(auth, googleAuthProvider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      void acceptCalendarAccessToken(credential?.accessToken, result.user.email);
+      const outcome = await signInWithGoogleSmart();
+      if (outcome.mode === 'popup' && outcome.credential) {
+        void acceptCalendarAccessToken(outcome.accessToken, outcome.credential.user.email);
+      }
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
@@ -26,7 +54,6 @@ export const AuthGate: React.FC = () => {
         const msg = err instanceof Error ? err.message : 'Unable to complete sign-in.';
         setError(msg.replace(/^Firebase:\s*/i, ''));
       }
-    } finally {
       setLoading(false);
     }
   };
@@ -99,19 +126,47 @@ export const AuthGate: React.FC = () => {
               your Google Calendar.
             </p>
 
-            {error && (
+            {inAppBrowser.isInApp && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div>
+                    <p className="font-semibold">
+                      Open in Chrome or Safari to sign in
+                    </p>
+                    <p className="mt-1 text-amber-800 dark:text-amber-300 leading-relaxed">
+                      Google blocks sign-in inside the {inAppBrowser.appName || 'in-app'} browser. Tap the
+                      menu icon and choose &ldquo;Open in Chrome&rdquo; or &ldquo;Open in Safari&rdquo;.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyCurrentUrl}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{copiedUrl ? 'Link copied — paste in Chrome/Safari' : 'Copy app link'}</span>
+                </button>
+              </div>
+            )}
+
+            {(error || initialError) && (
               <div
                 role="alert"
                 className="mt-4 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
               >
-                {error}
+                {error || initialError}
               </div>
             )}
 
             <button
               type="button"
               onClick={handleGoogleSignIn}
-              disabled={loading}
+              disabled={loading || inAppBrowser.isInApp}
               className="mt-6 w-full min-h-[46px] inline-flex items-center justify-center gap-3 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
             >
               <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">

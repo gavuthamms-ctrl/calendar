@@ -8,18 +8,23 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
+    "lint": "tsc --noEmit && eslint firestore.rules",
     "test": "vitest run"
   },
   "dependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "chart.js": "^4.6.2",
+    "date-fns": "^4.4.0",
+    "date-fns-tz": "^3.2.0",
+    "fake-indexeddb": "^6.2.8",
     "firebase": "^13.4.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-chartjs-2": "^5.3.1",
-    "react-dom": "^19.0.1"
+    "react-dom": "^19.0.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

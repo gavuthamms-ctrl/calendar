@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArcElement,
   BarElement,
@@ -52,6 +52,12 @@ const CHART_COLORS = [
   '#64748B',
 ];
 
+function escapeCsvCell(raw: unknown): string {
+  const str = String(raw ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   reminders,
   payments,
@@ -60,6 +66,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 }) => {
   const [selectedYear, setSelectedYear] = useState(Number(todayIso.slice(0, 4)));
   const [selectedMonth, setSelectedMonth] = useState(todayIso.slice(0, 7));
+  const userEditedPeriodRef = useRef(false);
+
+  useEffect(() => {
+    if (!userEditedPeriodRef.current) {
+      setSelectedYear(Number(todayIso.slice(0, 4)));
+      setSelectedMonth(todayIso.slice(0, 7));
+    }
+  }, [todayIso]);
 
   const monthlySummary = useMemo(() => {
     const monthReminders = reminders.filter((r) => r.dueDate.startsWith(selectedMonth));
@@ -196,7 +210,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       p.notes || '',
     ]);
     const csv = [headers, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .map((row) => row.map((cell) => escapeCsvCell(cell)).join(','))
       .join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -334,6 +348,7 @@ ${remindersSheet}
             aria-label="Report month"
             value={selectedMonth}
             onChange={(e) => {
+              userEditedPeriodRef.current = true;
               setSelectedMonth(e.target.value);
               if (e.target.value.length >= 4) setSelectedYear(Number(e.target.value.slice(0, 4)));
             }}
@@ -342,7 +357,10 @@ ${remindersSheet}
           <select
             aria-label="Report year"
             value={selectedYear}
-            onChange={(e) => setSelectedYear(Number(e.target.value))}
+            onChange={(e) => {
+              userEditedPeriodRef.current = true;
+              setSelectedYear(Number(e.target.value));
+            }}
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-200"
           >
             {availableYears.map((yr) => (

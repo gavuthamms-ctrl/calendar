@@ -1,12 +1,35 @@
 import {
   CURRENCY_OPTIONS,
   CurrencyCode,
-  DateFormatOption,
   NotificationType,
   Reminder,
-  RepeatFrequency,
   UserSettings,
 } from '../types.ts';
+import {
+  addCalendarDays,
+  addMonthsClamped,
+  calculateNextOccurrenceDate,
+  diffCalendarDays,
+  formatDisplayDate,
+  formatLongDate,
+  formatUtcDateToIso,
+  getCurrentTimeInTimezone,
+  getTodayInTimezone,
+  parseIsoDateToUtcMs,
+} from './dateUtils.ts';
+
+export {
+  addCalendarDays,
+  addMonthsClamped,
+  calculateNextOccurrenceDate,
+  diffCalendarDays,
+  formatDisplayDate,
+  formatLongDate,
+  formatUtcDateToIso,
+  getCurrentTimeInTimezone,
+  getTodayInTimezone,
+  parseIsoDateToUtcMs,
+};
 
 export interface EvaluatedReminderAlert {
   reminderId: string;
@@ -35,143 +58,6 @@ export type ReminderBucket =
   | 'cancelled';
 
 /**
- * Returns the current calendar date (YYYY-MM-DD) in the given IANA timezone.
- * Falls back safely to UTC if an unsupported timezone string is provided.
- */
-export function getTodayInTimezone(timezone: string = 'Asia/Kolkata', now: Date = new Date()): string {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    const parts = formatter.formatToParts(now);
-    const year = parts.find((p) => p.type === 'year')?.value ?? '2026';
-    const month = parts.find((p) => p.type === 'month')?.value ?? '01';
-    const day = parts.find((p) => p.type === 'day')?.value ?? '01';
-    return `${year}-${month}-${day}`;
-  } catch {
-    return now.toISOString().slice(0, 10);
-  }
-}
-
-/**
- * Returns the current wall-clock HH:mm in the given IANA timezone.
- */
-export function getCurrentTimeInTimezone(timezone: string = 'Asia/Kolkata', now: Date = new Date()): string {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-    const formatted = formatter.format(now);
-    return formatted.startsWith('24:') ? `00:${formatted.slice(3)}` : formatted;
-  } catch {
-    return now.toISOString().slice(11, 16);
-  }
-}
-
-/**
- * Parses YYYY-MM-DD into UTC midnight milliseconds to eliminate DST drift.
- */
-export function parseIsoDateToUtcMs(isoDate: string): number {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) {
-    throw new Error(`Invalid ISO date format: ${isoDate}`);
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  return Date.UTC(year, month, day);
-}
-
-/**
- * Formats UTC year/month/day into YYYY-MM-DD.
- */
-export function formatUtcDateToIso(date: Date): string {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(date.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/**
- * Computes exact signed calendar day difference: toIsoDate - fromIsoDate.
- * Positive means toIsoDate is in the future; 0 means same day; negative means overdue.
- */
-export function diffCalendarDays(fromIsoDate: string, toIsoDate: string): number {
-  const fromMs = parseIsoDateToUtcMs(fromIsoDate);
-  const toMs = parseIsoDateToUtcMs(toIsoDate);
-  return Math.round((toMs - fromMs) / 86_400_000);
-}
-
-/**
- * Adds a signed number of calendar days to an ISO date string.
- */
-export function addCalendarDays(isoDate: string, days: number): string {
-  const ms = parseIsoDateToUtcMs(isoDate) + days * 86_400_000;
-  return formatUtcDateToIso(new Date(ms));
-}
-
-/**
- * Adds months while safely clamping month-end days (e.g., Jan 31 + 1 month -> Feb 28 or Feb 29 in leap year).
- */
-export function addMonthsClamped(isoDate: string, monthsToAdd: number): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) {
-    throw new Error(`Invalid ISO date format: ${isoDate}`);
-  }
-  const origYear = Number(match[1]);
-  const origMonthIdx = Number(match[2]) - 1;
-  const origDay = Number(match[3]);
-
-  const totalMonths = origYear * 12 + origMonthIdx + monthsToAdd;
-  const targetYear = Math.floor(totalMonths / 12);
-  const targetMonthIdx = ((totalMonths % 12) + 12) % 12;
-
-  // Day 0 of next month gives the last valid day of targetMonthIdx
-  const maxDayInTargetMonth = new Date(Date.UTC(targetYear, targetMonthIdx + 1, 0)).getUTCDate();
-  const clampedDay = Math.min(origDay, maxDayInTargetMonth);
-
-  return formatUtcDateToIso(new Date(Date.UTC(targetYear, targetMonthIdx, clampedDay)));
-}
-
-/**
- * Calculates the next due date for a recurring reminder, handling leap years and month-end dates accurately.
- */
-export function calculateNextOccurrenceDate(
-  currentDueDate: string,
-  frequency: RepeatFrequency,
-  customIntervalDays: number = 0
-): string | null {
-  switch (frequency) {
-    case 'none':
-      return null;
-    case 'daily':
-      return addCalendarDays(currentDueDate, 1);
-    case 'weekly':
-      return addCalendarDays(currentDueDate, 7);
-    case 'monthly':
-      return addMonthsClamped(currentDueDate, 1);
-    case 'quarterly':
-      return addMonthsClamped(currentDueDate, 3);
-    case 'half-yearly':
-      return addMonthsClamped(currentDueDate, 6);
-    case 'yearly':
-      return addMonthsClamped(currentDueDate, 12);
-    case 'custom': {
-      const interval = Math.max(1, Math.min(3650, Math.floor(customIntervalDays || 1)));
-      return addCalendarDays(currentDueDate, interval);
-    }
-    default:
-      return null;
-  }
-}
-
-/**
  * Formats monetary values according to currency locale (e.g., ₹12,000 for INR).
  */
 export function formatCurrency(amount: number, currency: CurrencyCode = 'INR'): string {
@@ -185,51 +71,6 @@ export function formatCurrency(amount: number, currency: CurrencyCode = 'INR'): 
   } catch {
     return `${meta.symbol}${amount.toFixed(amount % 1 === 0 ? 0 : 2)}`;
   }
-}
-
-const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const MONTH_LONG = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-
-/**
- * Formats an ISO YYYY-MM-DD date string according to the user's preferred DateFormatOption.
- */
-export function formatDisplayDate(isoDate: string, format: DateFormatOption = 'DD MMM YYYY'): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) return isoDate;
-  const [, yyyy, mm, dd] = match;
-  const monthIdx = Number(mm) - 1;
-  switch (format) {
-    case 'YYYY-MM-DD':
-      return `${yyyy}-${mm}-${dd}`;
-    case 'MM/DD/YYYY':
-      return `${mm}/${dd}/${yyyy}`;
-    case 'DD/MM/YYYY':
-      return `${dd}/${mm}/${yyyy}`;
-    case 'DD MMM YYYY':
-    default:
-      return `${Number(dd)} ${MONTH_SHORT[monthIdx] ?? mm} ${yyyy}`;
-  }
-}
-
-export function formatLongDate(isoDate: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) return isoDate;
-  const [, yyyy, mm, dd] = match;
-  const monthIdx = Number(mm) - 1;
-  return `${Number(dd)} ${MONTH_LONG[monthIdx] ?? mm} ${yyyy}`;
 }
 
 /**

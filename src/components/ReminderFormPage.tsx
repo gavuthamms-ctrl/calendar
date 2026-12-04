@@ -13,6 +13,8 @@ import {
 } from '../types.ts';
 import { ReminderInput } from '../lib/firestoreService.ts';
 import { buildSevenDaySchedulePreview, formatDisplayDate } from '../lib/reminderEngine.ts';
+import { isValidIsoDate } from '../lib/dateUtils.ts';
+import { isSafeAttachmentDataUrl } from '../lib/validation.ts';
 
 interface ReminderFormPageProps {
   editingReminder: Reminder | null;
@@ -100,7 +102,7 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
   }, [customCategories]);
 
   const schedulePreview = useMemo(() => {
-    if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return [];
+    if (!dueDate || !isValidIsoDate(dueDate)) return [];
     return buildSevenDaySchedulePreview({
       dueDate,
       title: title || 'Reminder',
@@ -130,7 +132,7 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
     if (!SpeechCtor) return;
 
     const rec = new SpeechCtor();
-    rec.lang = 'en-IN';
+    rec.lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-IN';
     rec.interimResults = false;
     rec.maxAlternatives = 1;
     rec.onresult = (event) => {
@@ -161,11 +163,13 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
     setFormError(null);
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
+      if (typeof reader.result === 'string' && isSafeAttachmentDataUrl(reader.result)) {
         setAttachmentName(file.name);
         setAttachmentType(file.type);
         setAttachmentSize(file.size);
         setAttachmentDataUrl(reader.result);
+      } else {
+        setFormError('Unsupported or oversized attachment file format.');
       }
     };
     reader.readAsDataURL(file);
@@ -181,13 +185,14 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setFormError(null);
 
     if (!title.trim()) {
       setFormError('Please enter a reminder title.');
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+    if (!isValidIsoDate(dueDate)) {
       setFormError('Please select a valid due date.');
       return;
     }
@@ -209,6 +214,7 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
           currency,
           dueDate,
           dueTime: dueTime || settings.defaultReminderTime,
+          timezone: editingReminder?.timezone || settings.timezone,
           priority,
           repeatFrequency,
           customIntervalDays: repeatFrequency === 'custom' ? Math.max(1, Number(customIntervalDays) || 30) : 0,

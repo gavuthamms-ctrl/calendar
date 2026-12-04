@@ -16,6 +16,7 @@ import {
   formatCurrency,
   formatDisplayDate,
 } from '../lib/reminderEngine.ts';
+import { formatMonthLabel, getMonthGridMeta } from '../lib/dateUtils.ts';
 import { ReminderRow } from './ReminderRow.tsx';
 
 interface DashboardPageProps {
@@ -24,12 +25,12 @@ interface DashboardPageProps {
   settings: UserSettings;
   todayIso: string;
   onNavigate: (page: NavPage, context?: { prefillDate?: string; isPayment?: boolean }) => void;
-  onComplete: (reminder: Reminder) => void;
-  onReopen: (reminder: Reminder) => void;
+  onComplete: (reminder: Reminder) => void | Promise<void>;
+  onReopen: (reminder: Reminder) => void | Promise<void>;
   onEdit: (reminder: Reminder) => void;
-  onDelete: (reminder: Reminder) => void;
-  onPostpone: (reminder: Reminder, days: number) => void;
-  onSnooze: (reminder: Reminder, hours: number) => void;
+  onDelete: (reminder: Reminder) => void | Promise<void>;
+  onPostpone: (reminder: Reminder, days: number) => void | Promise<void>;
+  onSnooze: (reminder: Reminder, hours: number) => void | Promise<void>;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -45,9 +46,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onPostpone,
   onSnooze,
 }) => {
-  const [miniCalDate, setMiniCalDate] = useState(() => {
+  const [miniCal, setMiniCal] = useState(() => {
     const [y, m] = todayIso.split('-').map(Number);
-    return new Date(Date.UTC(y, m - 1, 1));
+    return { year: y, month: m - 1 };
   });
 
   const stats = useMemo(() => {
@@ -114,16 +115,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const recentNotifications = useMemo(() => notificationLogs.slice(0, 5), [notificationLogs]);
 
-  // Mini Calendar grid
-  const miniCalYear = miniCalDate.getUTCFullYear();
-  const miniCalMonth = miniCalDate.getUTCMonth();
-  const firstDayOfWeek = new Date(Date.UTC(miniCalYear, miniCalMonth, 1)).getUTCDay();
-  const daysInMonth = new Date(Date.UTC(miniCalYear, miniCalMonth + 1, 0)).getUTCDate();
-  const monthLabel = miniCalDate.toLocaleDateString('en-US', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  // Mini Calendar grid via date-fns helpers
+  const miniCalYear = miniCal.year;
+  const miniCalMonth = miniCal.month;
+  const { firstWeekday: firstDayOfWeek, daysInMonth } = getMonthGridMeta(miniCalYear, miniCalMonth);
+  const monthLabel = formatMonthLabel(miniCalYear, miniCalMonth, 'MMMM yyyy');
+
+  const shiftMiniCalMonth = (delta: number) => {
+    setMiniCal((prev) => {
+      const totalMonths = prev.year * 12 + prev.month + delta;
+      return { year: Math.floor(totalMonths / 12), month: ((totalMonths % 12) + 12) % 12 };
+    });
+  };
 
   const reminderDatesByStatus = useMemo(() => {
     const map = new Map<string, 'overdue' | 'soon' | 'upcoming' | 'completed'>();
@@ -439,7 +442,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setMiniCalDate(new Date(Date.UTC(miniCalYear, miniCalMonth - 1, 1)))}
+                  onClick={() => shiftMiniCalMonth(-1)}
                   className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   aria-label="Previous month"
                 >
@@ -447,7 +450,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMiniCalDate(new Date(Date.UTC(miniCalYear, miniCalMonth + 1, 1)))}
+                  onClick={() => shiftMiniCalMonth(1)}
                   className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   aria-label="Next month"
                 >

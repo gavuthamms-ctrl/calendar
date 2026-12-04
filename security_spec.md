@@ -26,8 +26,11 @@
 13. **Google Calendar Sync Metadata Shadow Field Injection**: User A updates `/users/userA/reminders/rem1` with `googleEventId` + `googleSyncStatus` + an unauthorized field like `amount: 0` or `accessToken: "..."` in the same update (must be denied by the dedicated sync metadata action rule).
 14. **Invalid Google Event ID Format / Size Poisoning**: User A writes `googleEventId` containing uppercase letters, spaces, special characters, or > 1024 chars (must fail `^[a-v0-9]{5,1024}$` validation).
 15. **Cross-User Calendar Sync Metadata Write**: User B attempts to update `googleSyncStatus` or `googleEventId` on `/users/userA/reminders/rem1`.
+16. **Unbounded List Query**: Authenticated user attempts to `list` a subcollection without `limit(<= 500)`.
+17. **Unsafe Attachment MIME Type**: Authenticated user attempts to store `attachmentDataUrl` starting with `data:text/html;base64,...` or `data:image/svg+xml;base64,...` (must match explicit PDF/PNG/JPEG/WebP/plain-text allow-list).
+18. **Invalid Calendar Date or Version Rollback**: Authenticated user writes `dueDate: "2026-99-99"` or decrements `version` below `existing().version`.
+19. **Invalid Category Color**: Authenticated user creates a category with non-hex `color` string.
 
 ## 3. OAuth Access Token Handling Invariant
 
-- Google OAuth access tokens (`https://www.googleapis.com/auth/calendar.events`) are kept strictly in browser memory with expiry tracking and cleared immediately on sign-out. They are never written to Firestore, `localStorage`, `sessionStorage`, console logs, or JSON backups.
-
+- Google OAuth access tokens (`https://www.googleapis.com/auth/calendar.events`) are kept strictly in browser memory with expiry tracking (5-minute safety margin) and cleared immediately on sign-out. They are never written to Firestore, `localStorage`, `sessionStorage`, IndexedDB, console logs, or JSON backups.

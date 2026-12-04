@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { getDay } from 'date-fns';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { Reminder, UserSettings } from '../types.ts';
 import {
@@ -6,8 +7,8 @@ import {
   diffCalendarDays,
   formatCurrency,
   formatDisplayDate,
-  parseIsoDateToUtcMs,
 } from '../lib/reminderEngine.ts';
+import { getMonthGridMeta, isValidIsoDate, parseStrictIsoDate } from '../lib/dateUtils.ts';
 import { ReminderRow } from './ReminderRow.tsx';
 
 interface CalendarPageProps {
@@ -17,12 +18,12 @@ interface CalendarPageProps {
   todayIso: string;
   initialSelectedDate?: string;
   onAddOnDate: (isoDate: string) => void;
-  onComplete: (reminder: Reminder) => void;
-  onReopen: (reminder: Reminder) => void;
+  onComplete: (reminder: Reminder) => void | Promise<void>;
+  onReopen: (reminder: Reminder) => void | Promise<void>;
   onEdit: (reminder: Reminder) => void;
-  onDelete: (reminder: Reminder) => void;
-  onPostpone: (reminder: Reminder, days: number) => void;
-  onSnooze: (reminder: Reminder, hours: number) => void;
+  onDelete: (reminder: Reminder) => void | Promise<void>;
+  onPostpone: (reminder: Reminder, days: number) => void | Promise<void>;
+  onSnooze: (reminder: Reminder, hours: number) => void | Promise<void>;
 }
 
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -71,6 +72,15 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
   const [weekAnchorIso, setWeekAnchorIso] = useState(initialSelectedDate || todayIso);
   const [categoryFilter, setCategoryFilter] = useState('all');
 
+  useEffect(() => {
+    if (initialSelectedDate && isValidIsoDate(initialSelectedDate)) {
+      setSelectedDate(initialSelectedDate);
+      setViewYear(Number(initialSelectedDate.slice(0, 4)));
+      setViewMonth(Number(initialSelectedDate.slice(5, 7)) - 1);
+      setWeekAnchorIso(initialSelectedDate);
+    }
+  }, [initialSelectedDate]);
+
   const categories = useMemo(
     () => Array.from(new Set(reminders.map((r) => r.category))).sort(),
     [reminders]
@@ -99,9 +109,8 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
     [remindersByDate, selectedDate]
   );
 
-  // Monthly grid math
-  const firstDayOfWeek = new Date(Date.UTC(viewYear, viewMonth, 1)).getUTCDay();
-  const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
+  // Monthly grid math via date-fns
+  const { firstWeekday: firstDayOfWeek, daysInMonth } = getMonthGridMeta(viewYear, viewMonth);
 
   const monthTotalAmount = useMemo(() => {
     const ym = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`;
@@ -112,8 +121,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
 
   // Weekly grid math (Sunday to Saturday containing weekAnchorIso)
   const weekDays = useMemo(() => {
-    const anchorDate = new Date(parseIsoDateToUtcMs(weekAnchorIso));
-    const dow = anchorDate.getUTCDay();
+    const dow = getDay(parseStrictIsoDate(weekAnchorIso));
     const startIso = addCalendarDays(weekAnchorIso, -dow);
     return Array.from({ length: 7 }, (_, i) => {
       const iso = addCalendarDays(startIso, i);

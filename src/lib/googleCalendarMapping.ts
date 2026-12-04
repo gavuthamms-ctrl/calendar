@@ -1,5 +1,12 @@
 import { PriorityLevel, Reminder, ReminderStatus, UserSettings } from '../types.ts';
-import { addCalendarDays, formatCurrency } from './reminderEngine.ts';
+import {
+  computeEventStartEnd,
+  getTimezoneOffsetString,
+  resolveSafeTimezone,
+} from './dateUtils.ts';
+import { formatCurrency } from './reminderEngine.ts';
+
+export { computeEventStartEnd, getTimezoneOffsetString };
 
 export const GOOGLE_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 
@@ -20,6 +27,7 @@ export interface GoogleCalendarEventPayload {
   id: string;
   summary: string;
   description: string;
+  status?: 'confirmed' | 'tentative' | 'cancelled';
   start: {
     dateTime: string;
     timeZone: string;
@@ -44,13 +52,18 @@ export interface GoogleCalendarEventPayload {
 }
 
 /**
- * Derives a deterministic, Google Calendar API v3 compliant event ID from a Reminder ID.
+ * Derives a deterministic, Google Calendar API v3 compliant event ID from a Reminder ID
+ * (with optional version suffix for 409 conflict recovery after permanent calendar deletion).
  * Google Calendar event IDs must be 5..1024 characters from lowercase [a-v0-9].
  * Encoding UTF-8 bytes as lowercase hex [0-9a-f] prefixed with 'mr' guarantees charset validity,
  * injectivity, and determinism across tabs and devices.
  */
-export function deriveGoogleEventId(reminderId: string): string {
-  const input = reminderId || '0';
+export function deriveGoogleEventId(reminderId: string, versionSuffix?: number): string {
+  const baseInput = reminderId || '0';
+  const input =
+    typeof versionSuffix === 'number' && versionSuffix > 1
+      ? `${baseInput}_v${Math.floor(versionSuffix)}`
+      : baseInput;
   const bytes = new TextEncoder().encode(input);
   let hex = 'mr';
   for (let i = 0; i < bytes.length; i++) {
@@ -60,102 +73,6 @@ export function deriveGoogleEventId(reminderId: string): string {
     hex = hex.padEnd(5, '0');
   }
   return hex.slice(0, 1024);
-}
-
-/**
- * Computes an RFC3339 offset string (e.g. "+05:30", "-04:00", "+00:00") for a local calendar
- * date and HH:mm wall-clock time in the specified IANA timezone (DST-aware).
- */
-export function getTimezoneOffsetString(isoDate: string, timeHHmm: string, timezone: string): string {
-  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  const timeMatch = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(timeHHmm);
-  if (!dateMatch || !timeMatch) return '+00:00';
-
-  const year = Number(dateMatch[1]);
-  const month = Number(dateMatch[2]);
-  const day = Number(dateMatch[3]);
-  const hour = Number(timeMatch[1]);
-  const minute = Number(timeMatch[2]);
-
-  const parseOffsetMinutes = (offsetText: string): number | null => {
-    if (offsetText === 'GMT' || offsetText === 'UTC') return 0;
-    const m = /^GMT([+-])(\d{2}):(\d{2})$/.exec(offsetText);
-    if (!m) return null;
-    const sign = m[1] === '+' ? 1 : -1;
-    return sign * (Number(m[2]) * 60 + Number(m[3]));
-  };
-
-  const formatOffset = (totalMinutes: number): string => {
-    const sign = totalMinutes >= 0 ? '+' : '-';
-    const abs = Math.abs(totalMinutes);
-    const hh = String(Math.floor(abs / 60)).padStart(2, '0');
-    const mm = String(abs % 60).padStart(2, '0');
-    return `${sign}${hh}:${mm}`;
-  };
-
-  try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      timeZoneName: 'longOffset',
-    });
-
-    const getOffsetAt = (utcMs: number): number => {
-      const parts = formatter.formatToParts(new Date(utcMs));
-      const tzPart = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT';
-      return parseOffsetMinutes(tzPart) ?? 0;
-    };
-
-    // Two-pass refinement handles DST boundary days accurately
-    const roughUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0);
-    const offset1 = getOffsetAt(roughUtcMs);
-    const refinedUtcMs = roughUtcMs - offset1 * 60_000;
-    const offset2 = getOffsetAt(refinedUtcMs);
-    return formatOffset(offset2);
-  } catch {
-    return '+00:00';
-  }
-}
-
-/**
- * Computes RFC3339 start and end dateTime values (30-minute timed event) in the user's IANA timezone,
- * safely rolling over midnight, month, and year boundaries.
- */
-export function computeEventStartEnd(
-  dueDate: string,
-  dueTime: string,
-  timezone: string,
-  durationMinutes: number = 30
-): {
-  start: { dateTime: string; timeZone: string };
-  end: { dateTime: string; timeZone: string };
-} {
-  const safeTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(dueTime) ? dueTime : '09:00';
-  const safeTz = timezone && timezone.trim() ? timezone.trim() : 'Asia/Kolkata';
-
-  const [hStr, mStr] = safeTime.split(':');
-  const startTotalMinutes = Number(hStr) * 60 + Number(mStr);
-  const endTotalMinutes = startTotalMinutes + Math.max(5, Math.floor(durationMinutes));
-
-  const dayRollover = Math.floor(endTotalMinutes / 1440);
-  const endMinutesOfDay = endTotalMinutes % 1440;
-  const endDate = dayRollover > 0 ? addCalendarDays(dueDate, dayRollover) : dueDate;
-  const endHH = String(Math.floor(endMinutesOfDay / 60)).padStart(2, '0');
-  const endMM = String(endMinutesOfDay % 60).padStart(2, '0');
-  const endTime = `${endHH}:${endMM}`;
-
-  const startOffset = getTimezoneOffsetString(dueDate, safeTime, safeTz);
-  const endOffset = getTimezoneOffsetString(endDate, endTime, safeTz);
-
-  return {
-    start: {
-      dateTime: `${dueDate}T${safeTime}:00${startOffset}`,
-      timeZone: safeTz,
-    },
-    end: {
-      dateTime: `${endDate}T${endTime}:00${endOffset}`,
-      timeZone: safeTz,
-    },
-  };
 }
 
 /**
@@ -183,7 +100,8 @@ export function getPriorityColorId(priority: PriorityLevel, status: ReminderStat
  */
 export function buildGoogleCalendarEvent(
   reminder: Reminder,
-  settings: Pick<UserSettings, 'timezone' | 'googleCalendarRemindersEnabled'>
+  settings: Pick<UserSettings, 'timezone' | 'googleCalendarRemindersEnabled'>,
+  overrideEventId?: string
 ): GoogleCalendarEventPayload {
   const isCompleted = reminder.status === 'completed';
   const baseSummary =
@@ -221,7 +139,8 @@ export function buildGoogleCalendarEvent(
   lines.push('');
   lines.push('Managed by MyReminder — edit in the app');
 
-  const { start, end } = computeEventStartEnd(reminder.dueDate, reminder.dueTime, settings.timezone);
+  const effectiveTimezone = resolveSafeTimezone(reminder.timezone || settings.timezone);
+  const { start, end } = computeEventStartEnd(reminder.dueDate, reminder.dueTime, effectiveTimezone);
 
   const useSevenDayOverrides =
     !isCompleted &&
@@ -241,9 +160,10 @@ export function buildGoogleCalendarEvent(
       : [{ method: 'popup', minutes: 0 }];
 
   return {
-    id: deriveGoogleEventId(reminder.id),
+    id: overrideEventId || reminder.googleEventId || deriveGoogleEventId(reminder.id),
     summary,
     description: lines.join('\n'),
+    status: 'confirmed',
     start,
     end,
     colorId: getPriorityColorId(reminder.priority, reminder.status),

@@ -22,17 +22,18 @@ import {
   formatCurrency,
   formatDisplayDate,
 } from '../lib/reminderEngine.ts';
+import { isSafeAttachmentDataUrl } from '../lib/validation.ts';
 
 interface ReminderRowProps {
   reminder: Reminder;
   todayIso: string;
   dateFormat: DateFormatOption;
-  onComplete: (reminder: Reminder) => void;
-  onReopen: (reminder: Reminder) => void;
+  onComplete: (reminder: Reminder) => void | Promise<void>;
+  onReopen: (reminder: Reminder) => void | Promise<void>;
   onEdit: (reminder: Reminder) => void;
-  onDelete: (reminder: Reminder) => void;
-  onPostpone: (reminder: Reminder, days: number) => void;
-  onSnooze: (reminder: Reminder, hours: number) => void;
+  onDelete: (reminder: Reminder) => void | Promise<void>;
+  onPostpone: (reminder: Reminder, days: number) => void | Promise<void>;
+  onSnooze: (reminder: Reminder, hours: number) => void | Promise<void>;
 }
 
 export const ReminderRow: React.FC<ReminderRowProps> = ({
@@ -48,6 +49,17 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const runAction = async (fn: () => void | Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const daysRemaining = diffCalendarDays(todayIso, reminder.dueDate);
   const isOverdue = reminder.status === 'pending' && daysRemaining < 0;
@@ -71,8 +83,9 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
         <div className="flex items-start gap-3 min-w-0 flex-1">
           <button
             type="button"
-            onClick={() => (isCompleted ? onReopen(reminder) : onComplete(reminder))}
-            className={`mt-0.5 min-w-[28px] min-h-[28px] rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+            disabled={busy}
+            onClick={() => void runAction(() => (isCompleted ? onReopen(reminder) : onComplete(reminder)))}
+            className={`mt-0.5 min-w-[28px] min-h-[28px] rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${
               isCompleted
                 ? 'text-emerald-600 dark:text-emerald-400 hover:text-slate-500'
                 : 'text-slate-300 dark:text-slate-600 hover:text-emerald-600 dark:hover:text-emerald-400'
@@ -190,8 +203,9 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => onPostpone(reminder, 1)}
-                  className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                  disabled={busy}
+                  onClick={() => void runAction(() => onPostpone(reminder, 1))}
+                  className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer disabled:opacity-50"
                   title="Postpone by 1 day"
                   aria-label="Postpone by 1 day"
                 >
@@ -199,8 +213,9 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSnooze(reminder, 4)}
-                  className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                  disabled={busy}
+                  onClick={() => void runAction(() => onSnooze(reminder, 4))}
+                  className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer disabled:opacity-50"
                   title="Snooze alerts for 4 hours"
                   aria-label="Snooze alerts for 4 hours"
                 >
@@ -211,8 +226,9 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
             {isCompleted && (
               <button
                 type="button"
-                onClick={() => onReopen(reminder)}
-                className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                disabled={busy}
+                onClick={() => void runAction(() => onReopen(reminder))}
+                className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer disabled:opacity-50"
                 title="Mark as pending"
                 aria-label="Mark as pending"
               >
@@ -221,8 +237,9 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
             )}
             <button
               type="button"
+              disabled={busy}
               onClick={() => onEdit(reminder)}
-              className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+              className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer disabled:opacity-50"
               title="Edit reminder"
               aria-label={`Edit ${reminder.title}`}
             >
@@ -232,16 +249,18 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => {
                     setConfirmDelete(false);
-                    onDelete(reminder);
+                    void runAction(() => onDelete(reminder));
                   }}
-                  className="px-2.5 py-1 rounded-md bg-rose-600 text-white text-xs font-medium hover:bg-rose-700 cursor-pointer whitespace-nowrap"
+                  className="px-2.5 py-1 rounded-md bg-rose-600 text-white text-xs font-medium hover:bg-rose-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   Delete
                 </button>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => setConfirmDelete(false)}
                   className="px-2 py-1 rounded-md text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
@@ -251,8 +270,9 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
             ) : (
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => setConfirmDelete(true)}
-                className="p-2 rounded-lg text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                className="p-2 rounded-lg text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
                 title="Delete reminder"
                 aria-label={`Delete ${reminder.title}`}
               >
@@ -285,18 +305,20 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
               Reference: {reminder.paymentReference}
             </p>
           )}
-          {reminder.attachmentName && reminder.attachmentDataUrl && (
-            <div className="flex items-center gap-3">
-              <a
-                href={reminder.attachmentDataUrl}
-                download={reminder.attachmentName}
-                className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium hover:underline"
-              >
-                <Paperclip className="w-3.5 h-3.5" />
-                Download {reminder.attachmentName}
-              </a>
-            </div>
-          )}
+          {reminder.attachmentName &&
+            reminder.attachmentDataUrl &&
+            isSafeAttachmentDataUrl(reminder.attachmentDataUrl) && (
+              <div className="flex items-center gap-3">
+                <a
+                  href={reminder.attachmentDataUrl}
+                  download={reminder.attachmentName}
+                  className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium hover:underline"
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                  Download {reminder.attachmentName}
+                </a>
+              </div>
+            )}
 
           {reminder.sevenDayReminderEnabled && (
             <div className="pt-1">

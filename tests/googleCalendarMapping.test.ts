@@ -10,13 +10,21 @@ import {
 import {
   __resetCalendarTestState,
   __setCalendarTestHooks,
+  deriveGlobalSyncStatus,
   enqueueReminderCalendarSync,
+  ensureValidToken,
   executeCalendarOperation,
   getCalendarSyncState,
+  isTokenValid,
+  normalizePulledCalendarSummary,
   processOutboxQueue,
+  pullChangesFromGoogleCalendar,
   reconcilePendingCalendarSyncs,
+  resyncAllRemindersWithCalendar,
   subscribeCalendarSyncState,
+  TOKEN_SAFETY_MARGIN_MS,
 } from '../src/lib/googleCalendar.ts';
+import { detectInAppBrowser } from '../src/lib/authHelpers.ts';
 import { DEFAULT_USER_SETTINGS, Reminder, UserSettings } from '../src/types.ts';
 
 const baseSettings: UserSettings = {
@@ -346,6 +354,263 @@ describe('Retry/Backoff & Calendar REST Error Handling (Mocked Fetch)', () => {
     expect(persistSpy).not.toHaveBeenCalled();
 
     unsub();
+  });
+});
+
+describe('Auth Token Safety Margin, Global Status & In-App Browser Detection', () => {
+  it('enforces the 5-minute safety margin and transitions to needs_reconnect before expiry', async () => {
+    const now = Date.now();
+    __setCalendarTestHooks({
+      token: 'valid-token',
+      expiresAt: now + TOKEN_SAFETY_MARGIN_MS + 60_000,
+    });
+    expect(isTokenValid(now)).toBe(true);
+    const okGate = await ensureValidToken();
+    expect(okGate.ok).toBe(true);
+
+    // Token expiring within 5 minutes is treated as expired proactively
+    __setCalendarTestHooks({
+      token: 'expiring-token',
+      expiresAt: now + TOKEN_SAFETY_MARGIN_MS - 1_000,
+    });
+    expect(isTokenValid(now)).toBe(false);
+    const expiredGate = await ensureValidToken();
+    expect(expiredGate.ok).toBe(false);
+    expect(getCalendarSyncState().status).toBe('needs_reconnect');
+  });
+
+  it('derives all four persistent global sync states accurately', () => {
+    const base = {
+      status: 'connected' as const,
+      accountEmail: 'a@b.com',
+      lastSyncAt: null,
+      pendingCount: 0,
+      failedCount: 0,
+      isSyncing: false,
+      lastError: null,
+      hasEverConnected: true,
+    };
+    expect(deriveGlobalSyncStatus(base, false)).toBe('offline');
+    expect(deriveGlobalSyncStatus({ ...base, isSyncing: true }, true)).toBe('syncing');
+    expect(deriveGlobalSyncStatus({ ...base, status: 'needs_reconnect' }, true)).toBe('needs_reconnect');
+    expect(deriveGlobalSyncStatus({ ...base, pendingCount: 2 }, true)).toBe('syncing');
+    expect(deriveGlobalSyncStatus(base, true)).toBe('synced');
+  });
+
+  it('detects social/messenger in-app browsers while allowing standard Chrome and Safari', () => {
+    expect(detectInAppBrowser('Mozilla/5.0 Instagram 302.0.0.23.109').isInApp).toBe(true);
+    expect(detectInAppBrowser('Mozilla/5.0 WhatsApp/2.23.15').isInApp).toBe(true);
+    expect(detectInAppBrowser('Mozilla/5.0 [FBAN/FBIOS;FBAV/420.0]').isInApp).toBe(true);
+    expect(detectInAppBrowser('Mozilla/5.0 LinkedInApp/9.2').isInApp).toBe(true);
+    expect(
+      detectInAppBrowser(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
+      ).isInApp
+    ).toBe(false);
+  });
+});
+
+describe('Calendar 403/409/5xx Recovery, Idempotent Resync All & Pull Changes', () => {
+  it('distinguishes 403 rateLimitExceeded (retryable) from 403 insufficientPermissions (non-retryable)', async () => {
+    const rateFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: 'Rate Limit Exceeded',
+              errors: [{ reason: 'rateLimitExceeded' }],
+            },
+          }),
+          { status: 403 }
+        )
+    ) as unknown as typeof fetch;
+
+    const rateRes = await executeCalendarOperation({
+      action: 'upsert',
+      reminderId: samplePaymentReminder.id,
+      reminder: samplePaymentReminder,
+      settings: baseSettings,
+      token: 't',
+      customFetch: rateFetch,
+    });
+    expect(rateRes.ok).toBe(false);
+    expect(rateRes.retryable).toBe(true);
+    expect(rateRes.insufficientScope).toBeFalsy();
+
+    const scopeFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: 'Insufficient Permission',
+              errors: [{ reason: 'insufficientPermissions' }],
+            },
+          }),
+          { status: 403 }
+        )
+    ) as unknown as typeof fetch;
+
+    const scopeRes = await executeCalendarOperation({
+      action: 'upsert',
+      reminderId: samplePaymentReminder.id,
+      reminder: samplePaymentReminder,
+      settings: baseSettings,
+      token: 't',
+      customFetch: scopeFetch,
+    });
+    expect(scopeRes.ok).toBe(false);
+    expect(scopeRes.retryable).toBeFalsy();
+    expect(scopeRes.insufficientScope).toBe(true);
+  });
+
+  it('recovers from 409 insert conflict with versioned deterministic event ID when PATCH fails', async () => {
+    const methods: string[] = [];
+    let postAttempt = 0;
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      methods.push(method);
+      if (method === 'POST') {
+        postAttempt++;
+        if (postAttempt === 1) {
+          return new Response(JSON.stringify({ error: { message: 'Conflict' } }), { status: 409 });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id?: string };
+        return new Response(JSON.stringify({ id: body.id }), { status: 200 });
+      }
+      // PATCH restore fails (e.g. permanently purged cancelled event)
+      return new Response(JSON.stringify({ error: { message: 'Gone' } }), { status: 410 });
+    }) as unknown as typeof fetch;
+
+    const res = await executeCalendarOperation({
+      action: 'upsert',
+      reminderId: samplePaymentReminder.id,
+      reminder: samplePaymentReminder,
+      settings: baseSettings,
+      token: 't',
+      customFetch: mockFetch,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.eventId).toBe(deriveGoogleEventId(samplePaymentReminder.id, 2));
+    expect(methods).toEqual(['POST', 'PATCH', 'POST']);
+  });
+
+  it('runs resyncAllRemindersWithCalendar idempotently without creating duplicate events', async () => {
+    const remoteEvents = new Map<
+      string,
+      { id: string; status: string; extendedProperties: { private: { myReminderId: string } } }
+    >();
+    let postCount = 0;
+    let patchCount = 0;
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (method === 'GET' && url.includes('/events?')) {
+        return new Response(JSON.stringify({ items: Array.from(remoteEvents.values()) }), {
+          status: 200,
+        });
+      }
+      if (method === 'POST') {
+        postCount++;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          id: string;
+          extendedProperties: { private: { myReminderId: string } };
+        };
+        remoteEvents.set(body.id, {
+          id: body.id,
+          status: 'confirmed',
+          extendedProperties: body.extendedProperties,
+        });
+        return new Response(JSON.stringify({ id: body.id }), { status: 200 });
+      }
+      if (method === 'PATCH') {
+        patchCount++;
+        const id = url.split('/events/')[1];
+        return new Response(JSON.stringify({ id }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+
+    __setCalendarTestHooks({
+      fetch: mockFetch,
+      sleep: async () => {},
+      token: 'valid-token',
+      settings: baseSettings,
+      persistMeta: async () => {},
+    });
+
+    // Run 1: creates event
+    const run1 = await resyncAllRemindersWithCalendar('user_123', [samplePaymentReminder], baseSettings);
+    expect(run1.ok).toBe(true);
+    expect(run1.created).toBe(1);
+    expect(remoteEvents.size).toBe(1);
+
+    // Run 2: reconciles by myReminderId and patches existing event (0 duplicates!)
+    const run2 = await resyncAllRemindersWithCalendar('user_123', [samplePaymentReminder], baseSettings);
+    expect(run2.ok).toBe(true);
+    expect(run2.created).toBe(0);
+    expect(run2.updated).toBe(1);
+    expect(remoteEvents.size).toBe(1);
+    expect(postCount).toBe(1);
+    expect(patchCount).toBe(1);
+  });
+
+  it('detects edits and deletions in pullChangesFromGoogleCalendar and normalizes summaries', async () => {
+    expect(normalizePulledCalendarSummary('✅ 💳 LIC Insurance Premium — ₹12,000')).toBe(
+      'LIC Insurance Premium'
+    );
+    expect(normalizePulledCalendarSummary('Dentist Appointment')).toBe('Dentist Appointment');
+
+    const mockFetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          nextSyncToken: 'sync_tok_1',
+          items: [
+            {
+              id: deriveGoogleEventId(samplePaymentReminder.id),
+              status: 'confirmed',
+              summary: '💳 LIC Premium Updated — ₹12,000',
+              start: { dateTime: '2026-12-20T11:30:00+05:30', timeZone: 'Asia/Kolkata' },
+              updated: '2026-12-01T10:00:00Z',
+              extendedProperties: { private: { myReminderId: samplePaymentReminder.id } },
+            },
+            {
+              id: deriveGoogleEventId(sampleActivityReminder.id),
+              status: 'cancelled',
+              updated: '2026-12-01T10:05:00Z',
+              extendedProperties: { private: { myReminderId: sampleActivityReminder.id } },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    __setCalendarTestHooks({
+      fetch: mockFetch,
+      sleep: async () => {},
+      token: 'valid-token',
+      settings: baseSettings,
+    });
+
+    const pulled = await pullChangesFromGoogleCalendar(
+      'user_123',
+      [samplePaymentReminder, sampleActivityReminder],
+      baseSettings
+    );
+
+    expect(pulled.ok).toBe(true);
+    expect(pulled.changes).toHaveLength(2);
+    const editChange = pulled.changes.find((c) => c.reminderId === samplePaymentReminder.id);
+    expect(editChange?.changeType).toBe('updated');
+    expect(editChange?.remoteTitle).toBe('LIC Premium Updated');
+    expect(editChange?.remoteDueDate).toBe('2026-12-20');
+    expect(editChange?.remoteDueTime).toBe('11:30');
+
+    const deleteChange = pulled.changes.find((c) => c.reminderId === sampleActivityReminder.id);
+    expect(deleteChange?.changeType).toBe('deleted');
   });
 });
 

@@ -14,12 +14,12 @@ interface RemindersListPageProps {
   todayIso: string;
   globalSearch: string;
   onAddNew: () => void;
-  onComplete: (reminder: Reminder) => void;
-  onReopen: (reminder: Reminder) => void;
+  onComplete: (reminder: Reminder) => void | Promise<void>;
+  onReopen: (reminder: Reminder) => void | Promise<void>;
   onEdit: (reminder: Reminder) => void;
-  onDelete: (reminder: Reminder) => void;
-  onPostpone: (reminder: Reminder, days: number) => void;
-  onSnooze: (reminder: Reminder, hours: number) => void;
+  onDelete: (reminder: Reminder) => void | Promise<void>;
+  onPostpone: (reminder: Reminder, days: number) => void | Promise<void>;
+  onSnooze: (reminder: Reminder, hours: number) => void | Promise<void>;
 }
 
 type FilterChip =

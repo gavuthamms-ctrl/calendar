@@ -28,6 +28,20 @@ export type NotificationType =
 export type NotificationChannel = 'in_app' | 'browser' | 'push' | 'email';
 export type NotificationDeliveryStatus = 'pending' | 'sent' | 'failed' | 'retried';
 export type GoogleCalendarSyncStatus = 'synced' | 'pending' | 'error';
+export type GlobalSyncStatus = 'synced' | 'syncing' | 'needs_reconnect' | 'offline';
+
+export interface CalendarPullChange {
+  reminderId: string;
+  googleEventId: string;
+  changeType: 'updated' | 'deleted';
+  currentTitle: string;
+  remoteTitle?: string;
+  currentDueDate: string;
+  remoteDueDate?: string;
+  currentDueTime: string;
+  remoteDueTime?: string;
+  remoteUpdatedAt?: string;
+}
 
 export type NavPage =
   | 'dashboard'
@@ -96,6 +110,8 @@ export interface Reminder {
   currency: CurrencyCode;
   dueDate: string; // YYYY-MM-DD
   dueTime: string; // HH:mm
+  timezone?: string; // IANA timezone, e.g. Asia/Kolkata
+  version?: number; // Monotonic integer for optimistic concurrency
   priority: PriorityLevel;
   status: ReminderStatus;
   repeatFrequency: RepeatFrequency;
@@ -175,17 +191,6 @@ export interface DeviceRecord {
   updatedAt?: unknown;
 }
 
-export interface PushSubscriptionRecord {
-  id: string;
-  ownerId: string;
-  deviceId: string;
-  endpoint: string;
-  p256dh: string;
-  authKey: string;
-  active: boolean;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
 
 export const DEFAULT_REMINDER_CATEGORIES: string[] = [
   'Insurance',

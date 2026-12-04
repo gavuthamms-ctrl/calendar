@@ -71,7 +71,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     <br />
                     2. Scroll down and tap <strong>Add to Home Screen</strong>.
                     <br />
-                    3. Launch MyReminder from your Home Screen to enable iOS Web Push notifications (iOS 16.4+).
+                    3. Launch MyReminder from your Home Screen for full-screen standalone mode. Background notifications are delivered by Google Calendar.
                   </p>
                 </div>
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800">

@@ -39,16 +39,35 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
+    function hasBoundedListLimit() {
+      return request.query.limit <= 500;
+    }
+
     function isValidCurrency(val) {
       return val is string && val in ['INR', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD'];
     }
 
     function isValidIsoDate(val) {
-      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      return val is string
+        && val.size() == 10
+        && val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$');
     }
 
     function isValidTime(val) {
       return val is string && val.size() == 5 && val.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isSafeAttachmentDataUrl(val) {
+      return val is string
+        && val.size() <= 280000
+        && (
+          val.size() == 0
+          || val.matches('^data:(application/pdf|image/png|image/jpeg|image/webp|text/plain);base64,[A-Za-z0-9+/=]+$')
+        );
     }
 
     function isValidGoogleEventId(val) {
@@ -114,7 +133,7 @@ service cloud.firestore {
         && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.kind is string && data.kind in ['payment', 'activity']
-        && data.color is string && data.color.size() >= 1 && data.color.size() <= 20
+        && isValidHexColor(data.color)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -129,8 +148,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'title', 'description', 'category', 'isPayment', 'amount', 'currency',
-          'dueDate', 'dueTime', 'priority', 'status', 'repeatFrequency', 'customIntervalDays',
-          'recurringSeriesId', 'occurrenceNumber', 'sevenDayReminderEnabled',
+          'dueDate', 'dueTime', 'timezone', 'version', 'priority', 'status', 'repeatFrequency',
+          'customIntervalDays', 'recurringSeriesId', 'occurrenceNumber', 'sevenDayReminderEnabled',
           'notifyBrowser', 'notifyPush', 'notifyEmail', 'notifyInApp',
           'snoozedUntil', 'completedAt', 'notes', 'paymentReference',
           'attachmentName', 'attachmentType', 'attachmentSize', 'attachmentDataUrl',
@@ -147,6 +166,8 @@ service cloud.firestore {
         && isValidCurrency(data.currency)
         && isValidIsoDate(data.dueDate)
         && isValidTime(data.dueTime)
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64))
+        && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
         && data.priority is string && data.priority in ['low', 'medium', 'high', 'urgent']
         && data.status is string && data.status in ['pending', 'completed', 'cancelled']
         && data.repeatFrequency is string && data.repeatFrequency in ['none', 'daily', 'weekly', 'monthly', 'quarterly', 'half-yearly', 'yearly', 'custom']
@@ -165,7 +186,7 @@ service cloud.firestore {
         && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160))
         && (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80))
         && (!('attachmentSize' in data) || (data.attachmentSize is int && data.attachmentSize >= 0 && data.attachmentSize <= 262144))
-        && (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 280000))
+        && (!('attachmentDataUrl' in data) || isSafeAttachmentDataUrl(data.attachmentDataUrl))
         && (!('addToGoogleCalendar' in data) || data.addToGoogleCalendar is bool)
         && (!('googleEventId' in data) || isValidGoogleEventId(data.googleEventId))
         && (!('googleSyncedAt' in data) || (data.googleSyncedAt is string && data.googleSyncedAt.size() <= 40))
@@ -257,24 +278,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidPushSubscription(data, userId) {
-      return data.keys().hasAll([
-          'ownerId', 'deviceId', 'endpoint', 'p256dh', 'authKey', 'active', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'ownerId', 'deviceId', 'endpoint', 'p256dh', 'authKey', 'active', 'createdAt', 'updatedAt'
-        ])
-        && data.ownerId == request.auth.uid
-        && data.ownerId == userId
-        && isValidId(data.deviceId)
-        && data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 1000
-        && data.p256dh is string && data.p256dh.size() <= 256
-        && data.authKey is string && data.authKey.size() <= 256
-        && data.active is bool
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
     // Collection 1: Private User Profiles
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -296,7 +299,7 @@ service cloud.firestore {
       // Collection 2: User Settings
       match /settings/{settingId} {
         allow get: if isOwner(userId) && isValidId(settingId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasBoundedListLimit() && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(settingId)
           && isValidUserSettings(incoming(), userId)
@@ -323,7 +326,7 @@ service cloud.firestore {
       // Collection 3: Custom Categories
       match /categories/{categoryId} {
         allow get: if isOwner(userId) && isValidId(categoryId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasBoundedListLimit() && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(categoryId)
           && isValidCategory(incoming(), userId)
@@ -343,7 +346,7 @@ service cloud.firestore {
       // Collection 4: Reminders
       match /reminders/{reminderId} {
         allow get: if isOwner(userId) && isValidId(reminderId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasBoundedListLimit() && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(reminderId)
           && isValidReminder(incoming(), userId)
@@ -357,11 +360,12 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (!('version' in existing()) || !('version' in incoming()) || incoming().version >= existing().version)
           && (
             // Action: Edit Reminder Details
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'description', 'category', 'isPayment', 'amount', 'currency',
-              'dueDate', 'dueTime', 'priority', 'repeatFrequency', 'customIntervalDays',
+              'dueDate', 'dueTime', 'timezone', 'version', 'priority', 'repeatFrequency', 'customIntervalDays',
               'sevenDayReminderEnabled', 'notifyBrowser', 'notifyPush', 'notifyEmail',
               'notifyInApp', 'notes', 'paymentReference', 'attachmentName',
               'attachmentType', 'attachmentSize', 'attachmentDataUrl',
@@ -370,12 +374,12 @@ service cloud.firestore {
             ||
             // Action: Complete / Reopen / Cancel Reminder
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'completedAt', 'paymentReference', 'updatedAt'
+              'status', 'completedAt', 'paymentReference', 'version', 'updatedAt'
             ])
             ||
             // Action: Postpone or Snooze Reminder
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'dueDate', 'dueTime', 'snoozedUntil', 'updatedAt'
+              'dueDate', 'dueTime', 'snoozedUntil', 'version', 'updatedAt'
             ])
             ||
             // Action: Update Google Calendar Sync Metadata
@@ -389,7 +393,7 @@ service cloud.firestore {
       // Collection 5: Permanent Payment History
       match /payment_history/{paymentId} {
         allow get: if isOwner(userId) && isValidId(paymentId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasBoundedListLimit() && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(paymentId)
           && isValidPaymentRecord(incoming(), userId)
@@ -420,7 +424,7 @@ service cloud.firestore {
       // Collection 6: Deduplicated Notification Logs
       match /notification_logs/{logId} {
         allow get: if isOwner(userId) && isValidId(logId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasBoundedListLimit() && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(logId)
           && isValidNotificationLog(incoming(), userId)
@@ -452,7 +456,7 @@ service cloud.firestore {
       // Collection 7: Registered Devices
       match /devices/{deviceId} {
         allow get: if isOwner(userId) && isValidId(deviceId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasBoundedListLimit() && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId)
           && isValidId(deviceId)
           && isValidDevice(incoming(), userId)
@@ -469,26 +473,6 @@ service cloud.firestore {
             'deviceName', 'platform', 'browser', 'isStandalone', 'pushEnabled', 'lastSyncAt', 'updatedAt'
           ]);
         allow delete: if isVerifiedOwner(userId) && isValidId(deviceId);
-      }
-
-      // Collection 8: Push Subscriptions
-      match /push_subscriptions/{subId} {
-        allow get: if isOwner(userId) && isValidId(subId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId)
-          && isValidId(subId)
-          && isValidPushSubscription(incoming(), userId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userProfileExists(userId);
-        allow update: if isVerifiedOwner(userId)
-          && isValidId(subId)
-          && isValidPushSubscription(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['endpoint', 'p256dh', 'authKey', 'active', 'updatedAt']);
-        allow delete: if isVerifiedOwner(userId) && isValidId(subId);
       }
     }
   }

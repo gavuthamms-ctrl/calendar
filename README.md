@@ -6,11 +6,12 @@ MyReminder is a zero-secret, static Progressive Web App (PWA) for managing month
 
 ## Architecture Overview
 
-- **Pure Static SPA (Zero Environment Variables, Zero Secrets)**: Built with React 19, TypeScript, Tailwind CSS v4, Vite 8, and `vite-plugin-pwa`. No backend server, no `.env` files, no SMTP credentials, and no VAPID keys are required.
-- **Firebase Auth & Cloud Firestore**: Google Sign-In (`signInWithPopup`) + real-time cross-device sync scoped strictly to `/users/{uid}/...` with hardened `firestore.rules`. Public Firebase web config lives in `firebase-applet-config.json`.
+- **Pure Static SPA (Zero Environment Variables, Zero Secrets)**: Built with React 19, TypeScript (`strict: true`), Tailwind CSS v4, Vite 8, and `vite-plugin-pwa`. No backend server, no `.env` files, no SMTP credentials, and no VAPID keys are required.
+- **Firebase Auth & Cloud Firestore**: Smart Google Sign-In (`signInWithRedirect` on mobile/installed PWAs, `signInWithPopup` on desktop/iframes, with automatic in-app browser detection) + real-time cross-device sync scoped strictly to `/users/{uid}/...` with hardened `firestore.rules` and Zod input validation. Public Firebase web config lives in `firebase-applet-config.json`.
 - **Direct Browser-to-Google Calendar Sync**: Calls `https://www.googleapis.com/calendar/v3` directly from the browser using the short-lived Google OAuth access token granted at sign-in (`https://www.googleapis.com/auth/calendar.events`).
-- **Token Safety**: Access tokens are kept **strictly in memory** with expiry tracking and cleared immediately on sign-out. They are never written to Firestore, `localStorage`, `sessionStorage`, logs, or JSON backups.
-- **7-Day Automatic Countdown Engine**: Generates deduplicated daily countdown notifications (7 days prior through due date + overdue follow-ups) for in-app and browser alerts, while Google Calendar delivers native popup notifications on your phone and desktop even when the app is closed.
+- **Token Safety**: Access tokens are kept **strictly in memory** with a 5-minute pre-expiry safety margin and cleared immediately on sign-out. They are never written to Firestore, `localStorage`, `sessionStorage`, IndexedDB, logs, or JSON backups.
+- **Offline Queue & Conflict Handling**: Pending Google Calendar mutations are persisted as non-secret operation metadata in IndexedDB, collapsed (`create+edit -> create`, `create+delete -> no-op`), and flushed automatically on reconnect or app start. Concurrent reminder edits use monotonic `version` tracking with explicit last-write-wins notices.
+- **7-Day Automatic Countdown Engine**: Uses `date-fns` and `date-fns-tz` with per-reminder explicit IANA timezones (default `Asia/Kolkata`) and atomic Firestore transactions to prevent duplicate cross-device notification logs, while Google Calendar delivers native popup notifications on your phone and desktop even when MyReminder is closed.
 
 ---
 
@@ -18,14 +19,15 @@ MyReminder is a zero-secret, static Progressive Web App (PWA) for managing month
 
 | Action in MyReminder | Effect on Google Calendar |
 | --- | --- |
-| **Create reminder / task / payment** | Creates a 30-minute timed event on your selected calendar (`primary` by default) using a deterministic event ID (`mr` + lowercase hex of reminder ID). |
-| **Edit title, date, time, amount, priority, notes** | Patches the existing Google Calendar event in place (recreates automatically if deleted externally and enabled in Settings). |
+| **Create reminder / task / payment** | Creates a 30-minute timed event on your selected calendar (`primary` by default) using a deterministic event ID (`mr` + lowercase hex of reminder ID) with explicit `timeZone`. |
+| **Edit title, date, time, amount, priority, notes** | Patches the existing Google Calendar event in place (recreates automatically on 404/410 if enabled in Settings; restores cancelled events or uses versioned IDs on 409 conflicts). |
 | **Postpone (+1 day)** | Moves the event to the new due date. |
 | **Mark Completed** | Prefixes the event summary with `✅`, switches color to Graphite (`8`), and clears upcoming popup reminders. If recurring, also creates a new event for the next occurrence. |
 | **Reopen Completed** | Removes the `✅` prefix, restores priority color, and re-enables popup reminders. |
 | **Delete / Cancel** | Deletes the corresponding event from Google Calendar. |
-| **Snooze alert** | Local in-app snooze only — does not move the due date on Google Calendar. |
-| **Backup & Restore (.json)** | Strips Google Calendar sync metadata from exports; restored reminders automatically sync to Google Calendar. |
+| **Resync all (Settings)** | Idempotently reconciles all Firestore reminders against Google Calendar by event ID, with a live progress bar and cancel button. |
+| **Pull changes (Settings)** | Optional incremental check via `events.list` (`syncToken` / `updatedMin`) that surfaces edits or deletions made directly in Google Calendar so you can approve or ignore each one. |
+| **Backup & Restore (.json)** | Strips Google Calendar sync metadata from exports; restored reminders sync to Google Calendar in safe throttled batches with progress and cancel controls. |
 
 ### Native Google Calendar Reminders
 When **7-day reminders** and **Google Calendar reminders** are enabled, each pending event includes Google Calendar's maximum 5 native popup overrides:
@@ -39,20 +41,22 @@ When **7-day reminders** and **Google Calendar reminders** are enabled, each pen
 
 ## Local Development & Verification
 
+Use **npm** exclusively (`package-lock.json` is the single source of truth):
+
 ```bash
-# Install dependencies (plain npm install — no flags required)
+# Install dependencies
 npm install
 
 # Run development server (http://localhost:3000)
 npm run dev
 
-# Type-check
+# Strict TypeScript type-check + Firestore rules ESLint check
 npm run lint
 
-# Run unit tests (7-day engine + Google Calendar mapping & sync)
+# Run full unit test suite (7-day engine, date/timezone, Calendar API, IndexedDB queue, Zod validation, rules)
 npm test
 
-# Production build (outputs static SPA + PWA service worker to dist/)
+# Production build (outputs static SPA + PWA service worker + offline fallback to dist/)
 npm run build
 
 # Preview production build locally
@@ -61,20 +65,31 @@ npm run preview
 
 ---
 
-## One-Time Manual Google Cloud Console Setup (Required for Custom Domains / Production)
+## Go-Live Checklist (Production Deployment)
 
-Because MyReminder runs with zero server secrets, the Google Cloud / Firebase project only needs standard OAuth web client configuration once:
+Complete these one-time console checks before serving MyReminder on a production domain:
 
-1. **Enable the Google Calendar API**: In [Google Cloud Console → APIs & Services → Library](https://console.cloud.google.com/apis/library), search for **Google Calendar API** and click **Enable**.
-2. **Configure Authorized JavaScript Origins**: In **APIs & Services → Credentials → OAuth 2.0 Client IDs**, open the Web client (`oAuthClientId` in `firebase-applet-config.json`) and add your origins under **Authorized JavaScript origins** (e.g., `http://localhost:3000` and your deployed HTTPS origin) and **Firebase Console → Authentication → Settings → Authorized domains**.
-3. **Configure OAuth Consent Screen**: In **Google Auth Platform / OAuth Consent Screen**, include the `https://www.googleapis.com/auth/calendar.events` scope. While the app is in **Testing** mode, add your Google account(s) under **Test users** (publish + verify later if opening publicly).
-4. **Deploy Updated Firestore Rules**: Ensure `firestore.rules` (including the Google Calendar sync metadata fields and dedicated update action) is deployed to your Firestore database.
+1. **Enable the Google Calendar API**: In [Google Cloud Console → APIs & Services → Library](https://console.cloud.google.com/apis/library), verify **Google Calendar API** is enabled on project `gen-lang-client-0429900298`.
+2. **Authorized JavaScript Origins & Redirect Domains**:
+   - In **APIs & Services → Credentials → OAuth 2.0 Client IDs**, open the Web client matching `oAuthClientId` in `firebase-applet-config.json` and add your exact HTTPS production origin under **Authorized JavaScript origins** (and `http://localhost:3000` for local dev).
+   - In **Firebase Console → Authentication → Settings → Authorized domains**, add your production domain so `signInWithRedirect` and `signInWithPopup` succeed cleanly.
+3. **OAuth Consent Screen & Verification (`calendar.events`)**:
+   - In **Google Auth Platform → Audience / Data Access**, confirm the `https://www.googleapis.com/auth/calendar.events` scope is registered.
+   - While in **Testing** mode, add authorized user accounts under **Test users** (up to 100 users). Before opening to the public, publish the consent screen and submit Google's sensitive-scope verification for `calendar.events`.
+4. **Review & Deploy `firestore.rules`**:
+   - Run `npm run lint` to confirm zero security rule violations, and deploy `firestore.rules` to the named Firestore database (`ai-studio-df5a69be-e950-4e71-b94d-b2bc3577a22e`).
+   - Run the Firestore rules unit tests against the Firebase Emulator in CI (`firebase emulators:exec "npm test"`).
+5. **Enable Firebase App Check (Recommended)**:
+   - Register your production domain with Google reCAPTCHA v3 in **Firebase Console → App Check**.
+   - Add the public `recaptchaSiteKey` string to `firebase-applet-config.json` (the client automatically activates `ReCaptchaV3Provider` when present) and enforce App Check on Cloud Firestore once all active clients are updated.
+6. **PWA & Service Worker Verification**:
+   - Confirm HTTPS is active, `/offline.html` loads cleanly when offline, and new deploys trigger the **"New version available — Refresh"** prompt banner without caching Firestore/Auth/Google Calendar API calls.
 
 ---
 
 ## Known Limitations
 
-- **Access Token Expiry (~60 minutes) & Page Reloads**: Because there is no backend storing refresh tokens and access tokens are kept strictly in memory, Google OAuth access tokens expire after ~1 hour or on a full page reload. MyReminder never opens unsolicited background popups; instead, it displays a non-intrusive one-click **Reconnect Google Calendar** banner and flushes any queued changes automatically once reconnected.
-- **One-Way Sync (MyReminder → Google Calendar)**: Edits made inside MyReminder always update Google Calendar, whereas manual edits made directly inside Google Calendar are not pulled back into MyReminder.
-- **Google Calendar Reminder Cap**: Google Calendar allows up to 5 reminder overrides per event, so the 7-day countdown uses 7d, 5d, 3d, 1d, and at-time overrides (full daily 7→0 countdown logs still run inside MyReminder).
-- **Offline Changes**: Reminders edited while offline are queued locally (non-secret reminder IDs only) and automatically synced to Google Calendar once connectivity returns.
+- **Access Token Expiry (~60 minutes) & Page Reloads**: Because there is no backend storing refresh tokens and access tokens live strictly in memory (with a 5-minute safety margin), tokens expire after ~55 minutes or on a full page reload. MyReminder never opens unsolicited background popups; instead, it transitions the status badge to **Needs reconnect** and flushes the IndexedDB queue automatically once you click Reconnect.
+- **One-Way Automatic Sync (MyReminder → Google Calendar)**: Automatic background sync pushes from MyReminder to Google Calendar. If you edit or delete a MyReminder event directly inside Google Calendar, open **Settings → Pull changes** to review and approve those updates back into MyReminder.
+- **In-App Browsers**: Social/messaging in-app browsers (Instagram, WhatsApp, Facebook, LinkedIn) block Google OAuth. MyReminder detects them on the sign-in screen and guides the user to open the URL in Chrome or Safari.
+- **Browser Notifications vs Background Alerts**: Browser `Notification` alerts fire while MyReminder is open; background alerts when the app is closed (including iOS) are delivered natively by Google Calendar.

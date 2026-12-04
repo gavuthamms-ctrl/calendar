@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 dev-dist/
+.myreminder-scheduler-state.json
+*Backup*.json
+*.backup.json
