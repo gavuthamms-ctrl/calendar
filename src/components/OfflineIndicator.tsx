@@ -14,7 +14,7 @@ export const OfflineIndicator: React.FC = () => {
     >
       <WifiOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
       <span>
-        Offline Mode — Showing cached reminders. Cloud sync and server notifications resume when online.
+        Offline Mode — Showing cached reminders. Cloud and queued Google Calendar updates will sync automatically when online.
       </span>
     </div>
   );

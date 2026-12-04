@@ -29,7 +29,6 @@ import {
   NavPage,
   NotificationLog,
   PaymentRecord,
-  PushSubscriptionRecord,
   Reminder,
   UserProfile,
   UserSettings,
@@ -52,23 +51,37 @@ import {
   restoreUserBackupJson,
   retryNotificationLog,
   runSevenDayEngineSync,
-  savePushSubscriptionRecord,
   snoozeNotificationLog,
   snoozeReminder,
   subscribeCustomCategories,
   subscribeDevices,
   subscribeNotificationLogs,
   subscribePaymentHistory,
-  subscribePushSubscriptions,
   subscribeReminders,
   subscribeUserProfile,
   subscribeUserSettings,
   togglePaymentRecordStatus,
   updatePaymentRecord,
   updateReminderDetails,
+  updateReminderGoogleSyncMeta,
   updateUserProfileData,
   updateUserSettingsData,
 } from './lib/firestoreService.ts';
+import {
+  CalendarSyncState,
+  connectGoogleCalendarWithPopup,
+  disconnectGoogleCalendar,
+  getCalendarSyncState,
+  hasActiveCalendarToken,
+  initCalendarSyncLifecycleListeners,
+  markCalendarNeedsReconnect,
+  reconcilePendingCalendarSyncs,
+  registerCalendarSyncContext,
+  removeAllMyReminderCalendarEvents,
+  resetCalendarSyncOnSignOut,
+  subscribeCalendarSyncState,
+  syncAllRemindersToCalendar,
+} from './lib/googleCalendar.ts';
 import { diffCalendarDays, getTodayInTimezone } from './lib/reminderEngine.ts';
 import { AuthGate } from './components/AuthGate.tsx';
 import { CalendarPage } from './components/CalendarPage.tsx';
@@ -120,17 +133,6 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
-
 function MyReminderWorkspace() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -142,7 +144,9 @@ function MyReminderWorkspace() {
   const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
   const [customCategories, setCustomCategories] = useState<CustomCategory[]>([]);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
-  const [pushSubscriptions, setPushSubscriptions] = useState<PushSubscriptionRecord[]>([]);
+  const [calendarState, setCalendarState] = useState<CalendarSyncState>(() => getCalendarSyncState());
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [connectingCalendar, setConnectingCalendar] = useState(false);
 
   const [activePage, setActivePage] = useState<NavPage>('dashboard');
   const [editingReminder, setEditingReminder] = useState<Reminder | null>(null);
@@ -155,14 +159,9 @@ function MyReminderWorkspace() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [channelConfig, setChannelConfig] = useState({
-    emailConfigured: false,
-    pushConfigured: false,
-    vapidPublicKey: null as string | null,
-    schedulerActive: true,
-  });
-
   const engineRunningRef = useRef(false);
+  const initialBackfillDoneRef = useRef(false);
+  const reconnectCheckedRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -171,17 +170,21 @@ function MyReminderWorkspace() {
     }, 4000);
   }, []);
 
-  // Fetch server notification channel capabilities once
+  // Install calendar online/focus/BroadcastChannel listeners and subscribe to state machine
   useEffect(() => {
-    fetch('/api/config/channels')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data) setChannelConfig(data);
-      })
-      .catch(() => {
-        // Offline or server unavailable
-      });
+    initCalendarSyncLifecycleListeners();
+    return subscribeCalendarSyncState(setCalendarState);
   }, []);
+
+  // Keep Google Calendar engine aware of latest uid, settings, and reminder failure counts
+  useEffect(() => {
+    registerCalendarSyncContext({
+      uid: authUser?.uid ?? null,
+      settings: settings.ownerId ? settings : null,
+      persistMeta: updateReminderGoogleSyncMeta,
+      reminders,
+    });
+  }, [authUser, settings, reminders]);
 
   // Apply light/dark theme to <html>
   useEffect(() => {
@@ -211,13 +214,16 @@ function MyReminderWorkspace() {
       setAuthReady(true);
 
       if (!user) {
+        resetCalendarSyncOnSignOut();
+        initialBackfillDoneRef.current = false;
+        reconnectCheckedRef.current = false;
+        setBannerDismissed(false);
         setProfile(null);
         setReminders([]);
         setPayments([]);
         setNotificationLogs([]);
         setCustomCategories([]);
         setDevices([]);
-        setPushSubscriptions([]);
         return;
       }
 
@@ -235,7 +241,6 @@ function MyReminderWorkspace() {
         subscribeNotificationLogs(user.uid, setNotificationLogs),
         subscribeCustomCategories(user.uid, setCustomCategories),
         subscribeDevices(user.uid, setDevices),
-        subscribePushSubscriptions(user.uid, setPushSubscriptions),
       ];
     });
 
@@ -245,20 +250,47 @@ function MyReminderWorkspace() {
     };
   }, []);
 
+  // After a page reload, Firebase Auth persists the user session while the Google Calendar OAuth
+  // token is kept strictly in memory. Surface the one-click Reconnect banner without opening
+  // unsolicited background popups (which browsers block).
+  useEffect(() => {
+    if (!authUser || !settings.ownerId) return;
+    if (settings.googleCalendarSyncEnabled === false) return;
+    if (hasActiveCalendarToken() || reconnectCheckedRef.current) return;
+
+    reconnectCheckedRef.current = true;
+    markCalendarNeedsReconnect(authUser.email);
+  }, [authUser, settings.ownerId, settings.googleCalendarSyncEnabled]);
+
+  // Reconcile pending syncs & run one-time initial backfill of unsynced reminders once connected
+  useEffect(() => {
+    if (!authUser || !settings.ownerId || reminders.length === 0) return;
+    if (settings.googleCalendarSyncEnabled === false) return;
+
+    reconcilePendingCalendarSyncs(authUser.uid, reminders, settings);
+
+    if (calendarState.status === 'connected' && !initialBackfillDoneRef.current) {
+      initialBackfillDoneRef.current = true;
+      const unsynced = reminders.filter(
+        (r) => r.status !== 'cancelled' && r.addToGoogleCalendar !== false && !r.googleEventId
+      );
+      if (unsynced.length > 0) {
+        void syncAllRemindersToCalendar(unsynced, settings, { onlyPendingOrFailed: true });
+      }
+    }
+  }, [authUser, settings, reminders, calendarState.status]);
+
   const todayIso = useMemo(() => getTodayInTimezone(settings.timezone), [settings.timezone]);
 
   const runEngineNow = useCallback(async () => {
     if (!authUser || engineRunningRef.current || reminders.length === 0) return;
     engineRunningRef.current = true;
     try {
-      const idToken = await authUser.getIdToken();
       const result = await runSevenDayEngineSync(
         authUser.uid,
         reminders,
         notificationLogs,
-        settings,
-        idToken,
-        authUser.email
+        settings
       );
       if (result.createdCount > 0) {
         showToast(`${result.createdCount} daily countdown reminder${result.createdCount === 1 ? '' : 's'} logged.`);
@@ -268,52 +300,14 @@ function MyReminderWorkspace() {
     }
   }, [authUser, reminders, notificationLogs, settings, showToast]);
 
-  // Automatically sync 7-day reminder engine + register with persistent backend scheduler
+  // Automatically run the client-side 7-day deduplicated reminder engine
   useEffect(() => {
     if (!authUser || !settings.ownerId) return;
     const timer = window.setTimeout(() => {
       void runEngineNow();
-
-      // Sync active snapshot to persistent Express scheduler (survives server restarts)
-      if (navigator.onLine) {
-        void authUser.getIdToken().then((idToken) =>
-          fetch('/api/scheduler/sync', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              timezone: settings.timezone,
-              defaultReminderTime: settings.defaultReminderTime,
-              sevenDayReminderEnabled: settings.sevenDayReminderEnabled,
-              dailyNotificationEnabled: settings.dailyNotificationEnabled,
-              overdueAlertsEnabled: settings.overdueAlertsEnabled,
-              emailNotifications: settings.emailNotifications,
-              pushNotifications: settings.pushNotifications,
-              reminders: reminders.map((r) => ({
-                id: r.id,
-                title: r.title,
-                isPayment: r.isPayment,
-                amount: r.amount,
-                currency: r.currency,
-                dueDate: r.dueDate,
-                status: r.status,
-                sevenDayReminderEnabled: r.sevenDayReminderEnabled,
-                notifyEmail: r.notifyEmail,
-                notifyPush: r.notifyPush,
-              })),
-              pushSubscriptions: pushSubscriptions
-                .filter((s) => s.active)
-                .map((s) => ({ endpoint: s.endpoint, p256dh: s.p256dh, authKey: s.authKey })),
-            }),
-          }).catch(() => {})
-        );
-      }
     }, 800);
-
     return () => window.clearTimeout(timer);
-  }, [authUser, reminders, settings, pushSubscriptions, runEngineNow]);
+  }, [authUser, reminders, settings, runEngineNow]);
 
   const navigate = (page: NavPage, ctx?: { prefillDate?: string; isPayment?: boolean }) => {
     if (page === 'add-reminder') {
@@ -332,8 +326,8 @@ function MyReminderWorkspace() {
   const handleSaveReminder = async (input: ReminderInput, existingId?: string) => {
     if (!authUser) return;
     if (existingId) {
-      await updateReminderDetails(authUser.uid, existingId, input);
-      showToast('Reminder updated.');
+      await updateReminderDetails(authUser.uid, existingId, input, editingReminder);
+      showToast('Reminder updated and queued for Google Calendar sync.');
     } else {
       await createReminder(authUser.uid, input);
       showToast('Reminder created and synced across devices.');
@@ -359,7 +353,7 @@ function MyReminderWorkspace() {
 
   const handleReopenReminder = async (rem: Reminder) => {
     if (!authUser) return;
-    await reopenReminder(authUser.uid, rem.id);
+    await reopenReminder(authUser.uid, rem);
     showToast(`"${rem.title}" moved back to pending.`);
   };
 
@@ -382,56 +376,47 @@ function MyReminderWorkspace() {
     showToast(`Snoozed "${rem.title}" for ${hours} hours.`);
   };
 
-  const handleRegisterPush = async (): Promise<string> => {
+  const handleConnectCalendar = async (): Promise<string> => {
     if (!authUser) return 'Please sign in first.';
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      return 'Web Push is not supported in this browser. On iOS, add MyReminder to your Home Screen first.';
-    }
-    const perm = await Notification.requestPermission();
-    if (perm !== 'granted') {
-      return 'Push notification permission was denied.';
-    }
-    if (!channelConfig.pushConfigured || !channelConfig.vapidPublicKey) {
-      return 'Browser notifications are granted. Configure VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY on the server to enable background Web Push delivery.';
-    }
+    setConnectingCalendar(true);
     try {
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(channelConfig.vapidPublicKey) as BufferSource,
-      });
-      const json = sub.toJSON();
-      await savePushSubscriptionRecord(authUser.uid, {
-        endpoint: sub.endpoint,
-        p256dh: json.keys?.p256dh || '',
-        authKey: json.keys?.auth || '',
-      });
-      return 'Device push subscription registered and synced.';
-    } catch (err) {
-      return err instanceof Error ? err.message : 'Unable to subscribe this device for push notifications.';
+      const res = await connectGoogleCalendarWithPopup(authUser);
+      if (res.connected) {
+        setBannerDismissed(false);
+        void syncAllRemindersToCalendar(reminders, settings, { onlyPendingOrFailed: true });
+      }
+      showToast(res.message);
+      return res.message;
+    } finally {
+      setConnectingCalendar(false);
     }
   };
 
-  const handleSendTestEmail = async (): Promise<string> => {
+  const handleSyncAllCalendar = async (): Promise<string> => {
+    const res = await syncAllRemindersToCalendar(reminders, settings);
+    const msg =
+      res.queued > 0
+        ? `Synced ${res.queued} reminder${res.queued === 1 ? '' : 's'} with Google Calendar.`
+        : 'All eligible reminders are already up to date.';
+    showToast(msg);
+    return msg;
+  };
+
+  const handleRetryFailedCalendar = async (): Promise<string> => {
+    const res = await syncAllRemindersToCalendar(reminders, settings, { onlyPendingOrFailed: true });
+    const msg =
+      res.queued > 0
+        ? `Retried ${res.queued} pending or failed calendar sync${res.queued === 1 ? '' : 's'}.`
+        : 'No failed calendar syncs to retry.';
+    showToast(msg);
+    return msg;
+  };
+
+  const handleRemoveAllCalendarEvents = async (): Promise<string> => {
     if (!authUser) return 'Please sign in first.';
-    if (!navigator.onLine) return 'Cannot send email while offline.';
-    const idToken = await authUser.getIdToken();
-    const res = await fetch('/api/notifications/email', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({
-        subject: 'MyReminder Test Notification',
-        text: `This is a test reminder notification for ${authUser.email}. Your timezone is set to ${settings.timezone}.`,
-      }),
-    });
-    const data = await res.json();
-    if (data.delivered) {
-      return `Test email delivered to ${authUser.email}.`;
-    }
-    return data.reason || 'SMTP is not configured on the server (see .env.example).';
+    const res = await removeAllMyReminderCalendarEvents(authUser.uid, reminders, settings);
+    showToast(res.message);
+    return res.message;
   };
 
   const overdueCount = useMemo(
@@ -450,6 +435,15 @@ function MyReminderWorkspace() {
     setSettings((prev) => ({ ...prev, theme: nextTheme }));
     void updateUserSettingsData(authUser.uid, { theme: nextTheme });
   };
+
+  const showReconnectBanner =
+    settings.googleCalendarSyncEnabled !== false &&
+    calendarState.status === 'needs_reconnect';
+
+  const showConnectBanner =
+    settings.googleCalendarSyncEnabled !== false &&
+    calendarState.status === 'not_connected' &&
+    !bannerDismissed;
 
   if (!authReady) {
     return (
@@ -559,7 +553,7 @@ function MyReminderWorkspace() {
 
       {/* Main Content Wrapper */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Compact Top Bar (Mobile 52px / Desktop 56px) */}
+        {/* Compact Top Bar */}
         <header className="sticky top-0 z-20 h-14 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-4 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <button
@@ -613,6 +607,49 @@ function MyReminderWorkspace() {
             </button>
           </div>
         </header>
+
+        {/* Non-intrusive Google Calendar Reconnect / Connect Banner */}
+        {(showReconnectBanner || showConnectBanner) && (
+          <div
+            role="status"
+            className="border-b border-blue-200 dark:border-blue-900/70 bg-blue-50/80 dark:bg-blue-950/40 px-4 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950 dark:text-blue-100"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <CalendarCheck2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>
+                {showReconnectBanner
+                  ? `Google Calendar sync paused — reconnect to resume automatic event syncing${
+                      calendarState.pendingCount > 0 ? ` (${calendarState.pendingCount} pending)` : ''
+                    }.`
+                  : 'Connect Google Calendar so every task and payment automatically appears on your calendar with 7-day reminders.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={connectingCalendar}
+                onClick={() => void handleConnectCalendar()}
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                {connectingCalendar
+                  ? 'Connecting...'
+                  : showReconnectBanner
+                    ? 'Reconnect Google Calendar'
+                    : 'Connect Google Calendar'}
+              </button>
+              {showConnectBanner && (
+                <button
+                  type="button"
+                  onClick={() => setBannerDismissed(true)}
+                  className="p-1 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer"
+                  aria-label="Dismiss Google Calendar banner"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Toast Notification */}
         {toast && (
@@ -750,11 +787,11 @@ function MyReminderWorkspace() {
           {activePage === 'notifications' && (
             <NotificationsPage
               logs={notificationLogs}
-              pushSubscriptions={pushSubscriptions}
               settings={settings}
-              userEmail={authUser.email || ''}
-              channelConfig={channelConfig}
+              calendarState={calendarState}
               onRunEngineNow={runEngineNow}
+              onConnectCalendar={handleConnectCalendar}
+              onSyncAllCalendar={handleSyncAllCalendar}
               onMarkRead={async (logId) => {
                 await markNotificationRead(authUser.uid, logId, true);
               }}
@@ -770,12 +807,9 @@ function MyReminderWorkspace() {
                 showToast('Notification snoozed.');
               }}
               onRetryLog={async (log) => {
-                const idToken = await authUser.getIdToken();
-                const res = await retryNotificationLog(authUser.uid, log, idToken, authUser.email);
+                const res = await retryNotificationLog(authUser.uid, log);
                 showToast(res.detail);
               }}
-              onRegisterPush={handleRegisterPush}
-              onSendTestEmail={handleSendTestEmail}
             />
           )}
 
@@ -797,6 +831,7 @@ function MyReminderWorkspace() {
               customCategories={customCategories}
               reminders={reminders}
               payments={payments}
+              calendarState={calendarState}
               onSaveProfile={async (updates) => {
                 await updateUserProfileData(authUser.uid, updates);
               }}
@@ -813,7 +848,13 @@ function MyReminderWorkspace() {
                 await deleteDeviceRecord(authUser.uid, id);
               }}
               onRestoreBackup={(jsonText) => restoreUserBackupJson(authUser.uid, jsonText)}
+              onConnectCalendar={handleConnectCalendar}
+              onSyncAllCalendar={handleSyncAllCalendar}
+              onRetryFailedCalendar={handleRetryFailedCalendar}
+              onDisconnectCalendar={disconnectGoogleCalendar}
+              onRemoveAllCalendarEvents={handleRemoveAllCalendarEvents}
               onSignOut={async () => {
+                resetCalendarSyncOnSignOut();
                 await signOut(auth);
               }}
             />
@@ -870,7 +911,7 @@ function MyReminderWorkspace() {
         </div>
       )}
 
-      {/* Mobile Fixed Bottom Navigation (Compact 56px, keeps sticky footprint <= 15% mobile viewport) */}
+      {/* Mobile Fixed Bottom Navigation */}
       <nav
         aria-label="Mobile bottom navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
@@ -904,7 +945,7 @@ function MyReminderWorkspace() {
         </div>
       </nav>
 
-      {/* Floating Quick-Add Action Button (Desktop bottom-right & Mobile above bottom bar) */}
+      {/* Floating Quick-Add Action Button */}
       <button
         type="button"
         onClick={() => setQuickAddOpen(true)}

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   Bell,
+  CalendarCheck2,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -138,6 +139,36 @@ export const ReminderRow: React.FC<ReminderRowProps> = ({
                   <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
                     <Paperclip className="w-3 h-3" />
                     {reminder.attachmentName}
+                  </span>
+                </>
+              )}
+              {reminder.addToGoogleCalendar !== false && reminder.googleSyncStatus && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`inline-flex items-center gap-1 ${
+                      reminder.googleSyncStatus === 'synced'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : reminder.googleSyncStatus === 'error'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                    title={
+                      reminder.googleSyncStatus === 'synced'
+                        ? `Synced to Google Calendar${reminder.googleSyncedAt ? ` (${reminder.googleSyncedAt.slice(0, 16).replace('T', ' ')})` : ''}`
+                        : reminder.googleSyncStatus === 'error'
+                          ? `Google Calendar sync error: ${reminder.googleSyncError || 'Retry in Settings'}`
+                          : 'Queued to sync with Google Calendar'
+                    }
+                  >
+                    <CalendarCheck2 className="w-3 h-3" />
+                    <span>
+                      {reminder.googleSyncStatus === 'synced'
+                        ? 'Calendar synced'
+                        : reminder.googleSyncStatus === 'error'
+                          ? 'Calendar sync failed'
+                          : 'Calendar queued'}
+                    </span>
                   </span>
                 </>
               )}

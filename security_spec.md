@@ -23,3 +23,11 @@
 10. **Value Poisoning**: User A updates a reminder's `amount` to `-500` or `title` to a 5,000-character string.
 11. **Path ID Poisoning**: User A attempts to create a reminder with document ID containing invalid characters or length > 128 (`"bad/id$123..."`).
 12. **Orphaned Subcollection Write**: User A attempts to create `/users/userA/reminders/rem1` when `/users/userA` does not exist.
+13. **Google Calendar Sync Metadata Shadow Field Injection**: User A updates `/users/userA/reminders/rem1` with `googleEventId` + `googleSyncStatus` + an unauthorized field like `amount: 0` or `accessToken: "..."` in the same update (must be denied by the dedicated sync metadata action rule).
+14. **Invalid Google Event ID Format / Size Poisoning**: User A writes `googleEventId` containing uppercase letters, spaces, special characters, or > 1024 chars (must fail `^[a-v0-9]{5,1024}$` validation).
+15. **Cross-User Calendar Sync Metadata Write**: User B attempts to update `googleSyncStatus` or `googleEventId` on `/users/userA/reminders/rem1`.
+
+## 3. OAuth Access Token Handling Invariant
+
+- Google OAuth access tokens (`https://www.googleapis.com/auth/calendar.events`) are kept strictly in browser memory with expiry tracking and cleared immediately on sign-out. They are never written to Firestore, `localStorage`, `sessionStorage`, console logs, or JSON backups.
+

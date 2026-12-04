@@ -1,14 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  CalendarCheck2,
   Download,
   LogOut,
   Monitor,
   Moon,
   Plus,
+  RefreshCw,
   Save,
   Smartphone,
   Sun,
   Trash2,
+  Unlink,
   Upload,
 } from 'lucide-react';
 import {
@@ -25,6 +29,7 @@ import {
   UserSettings,
 } from '../types.ts';
 import { buildUserBackupJson } from '../lib/firestoreService.ts';
+import { CalendarSyncState } from '../lib/googleCalendar.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface ProfileSettingsPageProps {
@@ -35,12 +40,18 @@ interface ProfileSettingsPageProps {
   customCategories: CustomCategory[];
   reminders: Reminder[];
   payments: PaymentRecord[];
+  calendarState: CalendarSyncState;
   onSaveProfile: (updates: { displayName: string; phone: string }) => Promise<void>;
   onSaveSettings: (updates: Partial<Omit<UserSettings, 'ownerId' | 'createdAt' | 'updatedAt'>>) => Promise<void>;
   onAddCategory: (name: string, kind: 'payment' | 'activity', color: string) => Promise<void>;
   onDeleteCategory: (id: string) => Promise<void>;
   onRemoveDevice: (id: string) => Promise<void>;
   onRestoreBackup: (jsonText: string) => Promise<{ remindersRestored: number; paymentsRestored: number; categoriesRestored: number }>;
+  onConnectCalendar: () => Promise<string>;
+  onSyncAllCalendar: () => Promise<string>;
+  onRetryFailedCalendar: () => Promise<string>;
+  onDisconnectCalendar: () => void;
+  onRemoveAllCalendarEvents: () => Promise<string>;
   onSignOut: () => Promise<void>;
 }
 
@@ -52,12 +63,18 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
   customCategories,
   reminders,
   payments,
+  calendarState,
   onSaveProfile,
   onSaveSettings,
   onAddCategory,
   onDeleteCategory,
   onRemoveDevice,
   onRestoreBackup,
+  onConnectCalendar,
+  onSyncAllCalendar,
+  onRetryFailedCalendar,
+  onDisconnectCalendar,
+  onRemoveAllCalendarEvents,
   onSignOut,
 }) => {
   const [displayName, setDisplayName] = useState(profile?.displayName ?? '');
@@ -65,6 +82,8 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
   const [newCatName, setNewCatName] = useState('');
   const [newCatKind, setNewCatKind] = useState<'payment' | 'activity'>('payment');
   const [saving, setSaving] = useState(false);
+  const [calendarBusy, setCalendarBusy] = useState<string | null>(null);
+  const [confirmRemoveModalOpen, setConfirmRemoveModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Settings local controlled copy
@@ -72,13 +91,44 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
   const [sevenDayReminderEnabled, setSevenDayReminderEnabled] = useState(settings.sevenDayReminderEnabled);
   const [dailyNotificationEnabled, setDailyNotificationEnabled] = useState(settings.dailyNotificationEnabled);
   const [overdueAlertsEnabled, setOverdueAlertsEnabled] = useState(settings.overdueAlertsEnabled);
-  const [emailNotifications, setEmailNotifications] = useState(settings.emailNotifications);
   const [pushNotifications, setPushNotifications] = useState(settings.pushNotifications);
   const [inAppNotifications, setInAppNotifications] = useState(settings.inAppNotifications);
   const [timezone, setTimezone] = useState(settings.timezone);
   const [dateFormat, setDateFormat] = useState<DateFormatOption>(settings.dateFormat);
   const [currency, setCurrency] = useState<CurrencyCode>(settings.currency);
   const [theme, setTheme] = useState<ThemeMode>(settings.theme);
+  const [googleCalendarSyncEnabled, setGoogleCalendarSyncEnabled] = useState(
+    settings.googleCalendarSyncEnabled !== false
+  );
+  const [googleCalendarId, setGoogleCalendarId] = useState(settings.googleCalendarId || 'primary');
+  const [googleCalendarRemindersEnabled, setGoogleCalendarRemindersEnabled] = useState(
+    settings.googleCalendarRemindersEnabled !== false
+  );
+  const [recreateDeletedEvents, setRecreateDeletedEvents] = useState(settings.recreateDeletedEvents !== false);
+
+  useEffect(() => {
+    setDefaultReminderTime(settings.defaultReminderTime);
+    setSevenDayReminderEnabled(settings.sevenDayReminderEnabled);
+    setDailyNotificationEnabled(settings.dailyNotificationEnabled);
+    setOverdueAlertsEnabled(settings.overdueAlertsEnabled);
+    setPushNotifications(settings.pushNotifications);
+    setInAppNotifications(settings.inAppNotifications);
+    setTimezone(settings.timezone);
+    setDateFormat(settings.dateFormat);
+    setCurrency(settings.currency);
+    setTheme(settings.theme);
+    setGoogleCalendarSyncEnabled(settings.googleCalendarSyncEnabled !== false);
+    setGoogleCalendarId(settings.googleCalendarId || 'primary');
+    setGoogleCalendarRemindersEnabled(settings.googleCalendarRemindersEnabled !== false);
+    setRecreateDeletedEvents(settings.recreateDeletedEvents !== false);
+  }, [settings]);
+
+  useEffect(() => {
+    if (profile) {
+      setDisplayName(profile.displayName ?? '');
+      setPhone(profile.phone ?? '');
+    }
+  }, [profile]);
 
   const handleProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,13 +152,17 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
         sevenDayReminderEnabled,
         dailyNotificationEnabled,
         overdueAlertsEnabled,
-        emailNotifications,
+        emailNotifications: false,
         pushNotifications,
         inAppNotifications,
         timezone,
         dateFormat,
         currency,
         theme,
+        googleCalendarSyncEnabled,
+        googleCalendarId: googleCalendarId.trim() || 'primary',
+        googleCalendarRemindersEnabled,
+        recreateDeletedEvents,
       });
       setFeedback('Settings saved to cloud and synced across devices.');
     } finally {
@@ -125,7 +179,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
     a.download = `MyReminder_Backup_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setFeedback('Full JSON backup downloaded safely.');
+    setFeedback('Full JSON backup downloaded safely (excludes Google Calendar sync tokens and event IDs).');
   };
 
   const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -152,6 +206,37 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
     setNewCatName('');
     setFeedback('Custom category added.');
   };
+
+  const runCalendarAction = async (key: string, fn: () => Promise<string>) => {
+    setCalendarBusy(key);
+    setFeedback(null);
+    try {
+      const msg = await fn();
+      setFeedback(msg);
+    } finally {
+      setCalendarBusy(null);
+    }
+  };
+
+  const calendarStatusText =
+    calendarState.status === 'connected'
+      ? 'Connected'
+      : calendarState.status === 'connecting'
+        ? 'Connecting...'
+        : calendarState.status === 'needs_reconnect'
+          ? 'Needs reconnect'
+          : calendarState.status === 'error'
+            ? 'Error'
+            : 'Not connected';
+
+  const calendarStatusColor =
+    calendarState.status === 'connected'
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : calendarState.status === 'needs_reconnect'
+        ? 'text-amber-600 dark:text-amber-400'
+        : calendarState.status === 'error'
+          ? 'text-rose-600 dark:text-rose-400'
+          : 'text-slate-500 dark:text-slate-400';
 
   if (mode === 'profile') {
     return (
@@ -311,17 +396,115 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Settings</h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Configure daily reminder time, timezone, currency, appearance, synced devices, and backups.
+            Configure Google Calendar sync, daily reminder time, timezone, currency, appearance, and backups.
           </p>
         </div>
         <PWAInstallButton showGuideFallback />
       </div>
 
       {feedback && (
-        <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 px-4 py-3 text-xs text-blue-900 dark:text-blue-200">
+        <div
+          role="status"
+          className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 px-4 py-3 text-xs text-blue-900 dark:text-blue-200"
+        >
           {feedback}
         </div>
       )}
+
+      {/* Google Calendar Integration Card */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <CalendarCheck2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Google Calendar Sync</h2>
+              <span className={`text-xs font-semibold ${calendarStatusColor}`}>· {calendarStatusText}</span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Automatically creates, updates, completes, and removes MyReminder events on your Google Calendar
+              directly from your browser.
+            </p>
+            <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              {calendarState.accountEmail && <span>Account: {calendarState.accountEmail}</span>}
+              {calendarState.lastSyncAt && (
+                <span>Last sync: {calendarState.lastSyncAt.slice(0, 16).replace('T', ' ')}</span>
+              )}
+              <span>Pending: {calendarState.pendingCount}</span>
+              <span>Failed: {calendarState.failedCount}</span>
+            </div>
+            {calendarState.lastError && (
+              <p className="text-xs text-amber-700 dark:text-amber-400 pt-1">{calendarState.lastError}</p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {calendarState.status !== 'connected' ? (
+              <button
+                type="button"
+                disabled={calendarBusy !== null}
+                onClick={() => void runCalendarAction('connect', onConnectCalendar)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
+              >
+                <CalendarCheck2 className="w-3.5 h-3.5" />
+                {calendarBusy === 'connect'
+                  ? 'Connecting...'
+                  : calendarState.status === 'needs_reconnect'
+                    ? 'Reconnect Google Calendar'
+                    : 'Connect Google Calendar'}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={calendarBusy !== null || calendarState.isSyncing}
+                  onClick={() => void runCalendarAction('sync', onSyncAllCalendar)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${calendarBusy === 'sync' || calendarState.isSyncing ? 'animate-spin' : ''}`} />
+                  Sync all now
+                </button>
+                {calendarState.failedCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={calendarBusy !== null}
+                    onClick={() => void runCalendarAction('retry', onRetryFailedCalendar)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                  >
+                    Retry failed ({calendarState.failedCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDisconnectCalendar();
+                    setFeedback('Google Calendar disconnected for this session. Existing calendar events were kept.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  Disconnect
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Need a clean slate? You can delete only the events created by MyReminder from your Google Calendar without
+            deleting your reminders in this app.
+          </p>
+          <button
+            type="button"
+            disabled={calendarBusy !== null || calendarState.status !== 'connected'}
+            onClick={() => setConfirmRemoveModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 dark:border-rose-800 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Remove all MyReminder events from calendar
+          </button>
+        </div>
+      </section>
 
       <form onSubmit={handleSettingsSubmit} className="space-y-6">
         {/* Regional & Display */}
@@ -425,12 +608,39 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
           </div>
         </section>
 
-        {/* Notification Preferences */}
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-3.5">
+        {/* Calendar & Notification Preferences */}
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Seven-Day Engine &amp; Notification Channels
+            Calendar Sync &amp; Notification Preferences
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-slate-700 dark:text-slate-200">
+            <label className="flex items-center gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={googleCalendarSyncEnabled}
+                onChange={(e) => setGoogleCalendarSyncEnabled(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              Auto-add my reminders to Google Calendar
+            </label>
+            <label className="flex items-center gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={googleCalendarRemindersEnabled}
+                onChange={(e) => setGoogleCalendarRemindersEnabled(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              Use Google Calendar reminders (7/5/3/1d + due time)
+            </label>
+            <label className="flex items-center gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={recreateDeletedEvents}
+                onChange={(e) => setRecreateDeletedEvents(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              Recreate event if manually deleted on Google Calendar
+            </label>
             <label className="flex items-center gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -474,20 +684,28 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
                 onChange={(e) => setPushNotifications(e.target.checked)}
                 className="rounded border-slate-300 text-blue-600"
               />
-              Browser &amp; PWA Push notifications
-            </label>
-            <label className="flex items-center gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={emailNotifications}
-                onChange={(e) => setEmailNotifications(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600"
-              />
-              Email notifications (requires server SMTP)
+              Browser notifications (when app is open)
             </label>
           </div>
 
-          <div className="pt-3 flex justify-end">
+          <div className="max-w-sm pt-1">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              Target Google Calendar ID
+            </label>
+            <input
+              type="text"
+              maxLength={256}
+              value={googleCalendarId}
+              onChange={(e) => setGoogleCalendarId(e.target.value)}
+              placeholder="primary"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Defaults to <code className="font-mono">primary</code> (your main Google Calendar).
+            </p>
+          </div>
+
+          <div className="pt-2 flex justify-end">
             <button
               type="submit"
               disabled={saving}
@@ -523,8 +741,8 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
                     {dev.deviceName}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                    {dev.isStandalone ? 'Installed PWA' : 'Web Browser'} · Push:{' '}
-                    {dev.pushEnabled ? 'Enabled' : 'Off'} · Synced {dev.lastSyncAt.slice(0, 16).replace('T', ' ')}
+                    {dev.isStandalone ? 'Installed PWA' : 'Web Browser'} · Browser Alerts:{' '}
+                    {dev.pushEnabled ? 'Granted' : 'Off'} · Synced {dev.lastSyncAt.slice(0, 16).replace('T', ' ')}
                   </div>
                 </div>
               </div>
@@ -547,7 +765,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Backup &amp; Recovery</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Download a complete JSON snapshot of your reminders, payment ledger, custom categories, and settings, or
-            restore from a previous backup.
+            restore from a previous backup. Restored reminders automatically sync to Google Calendar.
           </p>
         </div>
 
@@ -568,6 +786,55 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
           </label>
         </div>
       </section>
+
+      {/* Explicit Confirmation Modal for Deleting All MyReminder Events from Google Calendar */}
+      {confirmRemoveModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="remove-cal-events-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 id="remove-cal-events-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Remove MyReminder events from Google Calendar?
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  This will permanently delete all events previously created by MyReminder on your{' '}
+                  <code className="font-mono">{settings.googleCalendarId || 'primary'}</code> Google Calendar. Your
+                  personal calendar events and all reminders stored inside MyReminder will not be deleted.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveModalOpen(false)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={calendarBusy === 'remove'}
+                onClick={() => {
+                  setConfirmRemoveModalOpen(false);
+                  void runCalendarAction('remove', onRemoveAllCalendarEvents);
+                }}
+                className="rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+              >
+                Confirm Delete from Calendar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

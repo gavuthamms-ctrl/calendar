@@ -27,6 +27,11 @@ import {
 } from '../types.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 import {
+  enqueueReminderCalendarDelete,
+  enqueueReminderCalendarSync,
+  ReminderSyncMetaUpdate,
+} from './googleCalendar.ts';
+import {
   addCalendarDays,
   calculateNextOccurrenceDate,
   evaluateSevenDayReminder,
@@ -208,7 +213,11 @@ export function subscribeUserSettings(
     doc(db, 'users', uid, 'settings', 'preferences'),
     (snap) => {
       if (snap.exists()) {
-        onData(snap.data() as UserSettings);
+        onData({
+          ...DEFAULT_USER_SETTINGS,
+          ...(snap.data() as UserSettings),
+          ownerId: uid,
+        });
       } else {
         onData({ ownerId: uid, ...DEFAULT_USER_SETTINGS });
       }
@@ -376,6 +385,26 @@ export interface ReminderInput {
   attachmentType?: string;
   attachmentSize?: number;
   attachmentDataUrl?: string;
+  addToGoogleCalendar?: boolean;
+}
+
+export async function updateReminderGoogleSyncMeta(
+  uid: string,
+  reminderId: string,
+  meta: ReminderSyncMetaUpdate
+): Promise<void> {
+  const path = `users/${uid}/reminders/${reminderId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'reminders', reminderId), {
+      googleEventId: clampString(meta.googleEventId, 1024),
+      googleSyncedAt: clampString(meta.googleSyncedAt, 40),
+      googleSyncStatus: meta.googleSyncStatus,
+      googleSyncError: clampString(meta.googleSyncError, 200),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function createReminder(uid: string, input: ReminderInput): Promise<string> {
@@ -405,6 +434,7 @@ export async function createReminder(uid: string, input: ReminderInput): Promise
     notifyEmail: Boolean(input.notifyEmail),
     notifyInApp: Boolean(input.notifyInApp),
     notes: clampString(input.notes, 1500),
+    addToGoogleCalendar: input.addToGoogleCalendar !== false,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -424,6 +454,35 @@ export async function createReminder(uid: string, input: ReminderInput): Promise
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+
+  // Fire-and-forget Google Calendar sync after Firestore write succeeds
+  const createdReminder: Reminder = {
+    id,
+    ownerId: uid,
+    title: payload.title as string,
+    description: payload.description as string,
+    category: payload.category as string,
+    isPayment: payload.isPayment as boolean,
+    amount: payload.amount as number,
+    currency: payload.currency as CurrencyCode,
+    dueDate: payload.dueDate as string,
+    dueTime: payload.dueTime as string,
+    priority: payload.priority as Reminder['priority'],
+    status: 'pending',
+    repeatFrequency: payload.repeatFrequency as Reminder['repeatFrequency'],
+    customIntervalDays: payload.customIntervalDays as number,
+    recurringSeriesId: seriesId,
+    occurrenceNumber: 1,
+    sevenDayReminderEnabled: payload.sevenDayReminderEnabled as boolean,
+    notifyBrowser: payload.notifyBrowser as boolean,
+    notifyPush: payload.notifyPush as boolean,
+    notifyEmail: payload.notifyEmail as boolean,
+    notifyInApp: payload.notifyInApp as boolean,
+    notes: payload.notes as string,
+    paymentReference: payload.paymentReference as string | undefined,
+    addToGoogleCalendar: payload.addToGoogleCalendar as boolean,
+  };
+  enqueueReminderCalendarSync('create', createdReminder);
 
   // If this reminder is a payment, also create a linked pending payment ledger record
   if (input.isPayment && sanitizeAmount(input.amount) > 0) {
@@ -447,7 +506,8 @@ export async function createReminder(uid: string, input: ReminderInput): Promise
 export async function updateReminderDetails(
   uid: string,
   reminderId: string,
-  input: ReminderInput
+  input: ReminderInput,
+  existingReminder?: Reminder | null
 ): Promise<void> {
   const path = `users/${uid}/reminders/${reminderId}`;
   const updates: Record<string, unknown> = {
@@ -468,6 +528,7 @@ export async function updateReminderDetails(
     notifyEmail: Boolean(input.notifyEmail),
     notifyInApp: Boolean(input.notifyInApp),
     notes: clampString(input.notes, 1500),
+    addToGoogleCalendar: input.addToGoogleCalendar !== false,
     updatedAt: serverTimestamp(),
   };
 
@@ -486,6 +547,36 @@ export async function updateReminderDetails(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+
+  const mergedReminder: Reminder = {
+    id: reminderId,
+    ownerId: uid,
+    title: updates.title as string,
+    description: updates.description as string,
+    category: updates.category as string,
+    isPayment: updates.isPayment as boolean,
+    amount: updates.amount as number,
+    currency: updates.currency as CurrencyCode,
+    dueDate: updates.dueDate as string,
+    dueTime: updates.dueTime as string,
+    priority: updates.priority as Reminder['priority'],
+    status: existingReminder?.status ?? 'pending',
+    repeatFrequency: updates.repeatFrequency as Reminder['repeatFrequency'],
+    customIntervalDays: updates.customIntervalDays as number,
+    recurringSeriesId: existingReminder?.recurringSeriesId ?? '',
+    occurrenceNumber: existingReminder?.occurrenceNumber ?? 1,
+    sevenDayReminderEnabled: updates.sevenDayReminderEnabled as boolean,
+    notifyBrowser: updates.notifyBrowser as boolean,
+    notifyPush: updates.notifyPush as boolean,
+    notifyEmail: updates.notifyEmail as boolean,
+    notifyInApp: updates.notifyInApp as boolean,
+    notes: updates.notes as string,
+    paymentReference: (updates.paymentReference as string | undefined) ?? existingReminder?.paymentReference,
+    addToGoogleCalendar: updates.addToGoogleCalendar as boolean,
+    googleEventId: existingReminder?.googleEventId,
+    googleSyncedAt: existingReminder?.googleSyncedAt,
+  };
+  enqueueReminderCalendarSync('update', mergedReminder);
 }
 
 export async function completeReminderAndHandleRecurrence(
@@ -509,6 +600,13 @@ export async function completeReminderAndHandleRecurrence(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+
+  enqueueReminderCalendarSync('complete', {
+    ...reminder,
+    status: 'completed',
+    completedAt,
+    paymentReference: clampString(paymentReference || reminder.paymentReference || '', 120),
+  });
 
   // Record or update permanent payment history if this is a payment
   if (reminder.isPayment) {
@@ -542,6 +640,8 @@ export async function completeReminderAndHandleRecurrence(
     const nextId = generateSafeId('rem');
     const nextPath = `users/${uid}/reminders/${nextId}`;
     const seriesId = reminder.recurringSeriesId || generateSafeId('ser');
+    const nextOccurrenceNumber = (reminder.occurrenceNumber || 1) + 1;
+    const nextAddToGoogleCalendar = reminder.addToGoogleCalendar !== false;
     try {
       await setDoc(doc(db, 'users', uid, 'reminders', nextId), {
         ownerId: uid,
@@ -558,19 +658,35 @@ export async function completeReminderAndHandleRecurrence(
         repeatFrequency: reminder.repeatFrequency,
         customIntervalDays: reminder.customIntervalDays,
         recurringSeriesId: seriesId,
-        occurrenceNumber: (reminder.occurrenceNumber || 1) + 1,
+        occurrenceNumber: nextOccurrenceNumber,
         sevenDayReminderEnabled: reminder.sevenDayReminderEnabled,
         notifyBrowser: reminder.notifyBrowser,
         notifyPush: reminder.notifyPush,
         notifyEmail: reminder.notifyEmail,
         notifyInApp: reminder.notifyInApp,
         notes: reminder.notes,
+        addToGoogleCalendar: nextAddToGoogleCalendar,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, nextPath);
     }
+
+    enqueueReminderCalendarSync('create', {
+      ...reminder,
+      id: nextId,
+      dueDate: nextDueDate,
+      status: 'pending',
+      recurringSeriesId: seriesId,
+      occurrenceNumber: nextOccurrenceNumber,
+      addToGoogleCalendar: nextAddToGoogleCalendar,
+      completedAt: undefined,
+      googleEventId: undefined,
+      googleSyncedAt: undefined,
+      googleSyncStatus: undefined,
+      googleSyncError: undefined,
+    });
 
     if (reminder.isPayment && reminder.amount > 0) {
       await createPaymentRecord(uid, {
@@ -591,10 +707,10 @@ export async function completeReminderAndHandleRecurrence(
   return { nextOccurrenceDate: nextDueDate };
 }
 
-export async function reopenReminder(uid: string, reminderId: string): Promise<void> {
-  const path = `users/${uid}/reminders/${reminderId}`;
+export async function reopenReminder(uid: string, reminder: Reminder): Promise<void> {
+  const path = `users/${uid}/reminders/${reminder.id}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'reminders', reminderId), {
+    await updateDoc(doc(db, 'users', uid, 'reminders', reminder.id), {
       status: 'pending',
       completedAt: '',
       updatedAt: serverTimestamp(),
@@ -602,6 +718,12 @@ export async function reopenReminder(uid: string, reminderId: string): Promise<v
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+
+  enqueueReminderCalendarSync('reopen', {
+    ...reminder,
+    status: 'pending',
+    completedAt: '',
+  });
 }
 
 export async function postponeReminder(uid: string, reminder: Reminder, addDays: number): Promise<string> {
@@ -615,6 +737,12 @@ export async function postponeReminder(uid: string, reminder: Reminder, addDays:
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+
+  enqueueReminderCalendarSync('postpone', {
+    ...reminder,
+    dueDate: newDueDate,
+  });
+
   return newDueDate;
 }
 
@@ -637,6 +765,8 @@ export async function deleteReminderById(uid: string, reminderId: string): Promi
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+
+  enqueueReminderCalendarDelete(uid, reminderId);
 }
 
 export async function createPaymentRecord(
@@ -832,35 +962,13 @@ export async function snoozeNotificationLog(uid: string, logId: string, snoozedU
 
 export async function retryNotificationLog(
   uid: string,
-  log: NotificationLog,
-  idToken: string | null,
-  userEmail: string | null
+  log: NotificationLog
 ): Promise<{ delivered: boolean; detail: string }> {
   const path = `users/${uid}/notification_logs/${log.id}`;
   let delivered = false;
   let detail = '';
 
-  if (log.channel === 'email' && idToken && userEmail && navigator.onLine) {
-    try {
-      const res = await fetch('/api/notifications/email', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          to: userEmail,
-          subject: `${log.reminderTitle} Reminder`,
-          text: log.message,
-        }),
-      });
-      const data = await res.json();
-      delivered = Boolean(data.delivered);
-      detail = data.reason || (delivered ? 'Delivered via SMTP' : 'SMTP not configured');
-    } catch (e) {
-      detail = e instanceof Error ? e.message : 'Network failure';
-    }
-  } else if (log.channel === 'browser' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+  if (log.channel === 'browser' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     new Notification(`${log.reminderTitle} Reminder`, { body: log.message, icon: '/pwa-192x192.png' });
     delivered = true;
     detail = 'Delivered via Browser Notification API';
@@ -892,12 +1000,9 @@ export async function runSevenDayEngineSync(
   uid: string,
   reminders: Reminder[],
   existingLogs: NotificationLog[],
-  settings: UserSettings,
-  idToken: string | null,
-  userEmail: string | null
+  settings: UserSettings
 ): Promise<{ createdCount: number; alertsTriggered: number }> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    // Never falsely claim delivery when offline
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { createdCount: 0, alertsTriggered: 0 };
   }
 
@@ -907,7 +1012,6 @@ export async function runSevenDayEngineSync(
   let alertsTriggered = 0;
 
   for (const reminder of reminders) {
-    // Skip if snoozed past now
     if (reminder.snoozedUntil && new Date(reminder.snoozedUntil).getTime() > Date.now()) {
       continue;
     }
@@ -931,8 +1035,8 @@ export async function runSevenDayEngineSync(
     }
 
     let channel: NotificationChannel = 'in_app';
-    let status: NotificationLog['status'] = 'sent';
-    let errorDetail = '';
+    const status: NotificationLog['status'] = 'sent';
+    const errorDetail = '';
 
     // Browser notification dispatch when permitted and enabled
     if (
@@ -951,35 +1055,6 @@ export async function runSevenDayEngineSync(
         alertsTriggered++;
       } catch {
         // Fallback to in-app
-      }
-    }
-
-    // Optional SMTP email dispatch if enabled
-    if (settings.emailNotifications && reminder.notifyEmail && idToken && userEmail) {
-      try {
-        const res = await fetch('/api/notifications/email', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            to: userEmail,
-            subject: evaluated.headline,
-            text: evaluated.message,
-          }),
-        });
-        const result = await res.json();
-        if (result.delivered) {
-          channel = 'email';
-          status = 'sent';
-          alertsTriggered++;
-        } else if (channel === 'in_app') {
-          // Keep in-app sent, note email was not configured
-          errorDetail = result.reason || '';
-        }
-      } catch {
-        errorDetail = 'Email endpoint temporarily unreachable; logged in-app.';
       }
     }
 
@@ -1017,7 +1092,10 @@ export interface BackupPayload {
   exportedAt: string;
   settings: Omit<UserSettings, 'ownerId' | 'createdAt' | 'updatedAt'>;
   categories: Omit<CustomCategory, 'ownerId' | 'createdAt' | 'updatedAt'>[];
-  reminders: Omit<Reminder, 'ownerId' | 'createdAt' | 'updatedAt'>[];
+  reminders: Omit<
+    Reminder,
+    'ownerId' | 'createdAt' | 'updatedAt' | 'googleEventId' | 'googleSyncedAt' | 'googleSyncStatus' | 'googleSyncError'
+  >[];
   paymentHistory: Omit<PaymentRecord, 'ownerId' | 'createdAt' | 'updatedAt'>[];
 }
 
@@ -1033,7 +1111,18 @@ export function buildUserBackupJson(
     exportedAt: new Date().toISOString(),
     settings: cleanSettings,
     categories: categories.map(({ ownerId: _o, createdAt: _c, updatedAt: _u, ...rest }) => rest),
-    reminders: reminders.map(({ ownerId: _o, createdAt: _c, updatedAt: _u, ...rest }) => rest),
+    reminders: reminders.map(
+      ({
+        ownerId: _o,
+        createdAt: _c,
+        updatedAt: _u,
+        googleEventId: _gei,
+        googleSyncedAt: _gsa,
+        googleSyncStatus: _gss,
+        googleSyncError: _gse,
+        ...rest
+      }) => rest
+    ),
     paymentHistory: paymentHistory.map(({ ownerId: _o, createdAt: _c, updatedAt: _u, ...rest }) => rest),
   };
   return JSON.stringify(payload, null, 2);
@@ -1052,8 +1141,35 @@ export async function restoreUserBackupJson(
   let remindersRestored = 0;
   let paymentsRestored = 0;
 
-  if (parsed.settings) {
-    await updateUserSettingsData(uid, parsed.settings);
+  if (parsed.settings && typeof parsed.settings === 'object') {
+    const s = parsed.settings;
+    const sanitizedSettings: Partial<Omit<UserSettings, 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
+    if (typeof s.defaultReminderTime === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(s.defaultReminderTime)) {
+      sanitizedSettings.defaultReminderTime = s.defaultReminderTime;
+    }
+    if (typeof s.sevenDayReminderEnabled === 'boolean') sanitizedSettings.sevenDayReminderEnabled = s.sevenDayReminderEnabled;
+    if (typeof s.dailyNotificationEnabled === 'boolean') sanitizedSettings.dailyNotificationEnabled = s.dailyNotificationEnabled;
+    if (typeof s.overdueAlertsEnabled === 'boolean') sanitizedSettings.overdueAlertsEnabled = s.overdueAlertsEnabled;
+    if (typeof s.emailNotifications === 'boolean') sanitizedSettings.emailNotifications = s.emailNotifications;
+    if (typeof s.pushNotifications === 'boolean') sanitizedSettings.pushNotifications = s.pushNotifications;
+    if (typeof s.inAppNotifications === 'boolean') sanitizedSettings.inAppNotifications = s.inAppNotifications;
+    if (typeof s.timezone === 'string' && s.timezone.length >= 1 && s.timezone.length <= 64) sanitizedSettings.timezone = s.timezone;
+    if (s.dateFormat) sanitizedSettings.dateFormat = s.dateFormat;
+    if (s.currency) sanitizedSettings.currency = s.currency;
+    if (s.theme) sanitizedSettings.theme = s.theme;
+    if (typeof s.googleCalendarSyncEnabled === 'boolean') sanitizedSettings.googleCalendarSyncEnabled = s.googleCalendarSyncEnabled;
+    if (typeof s.googleCalendarId === 'string' && s.googleCalendarId.length >= 1 && s.googleCalendarId.length <= 256) {
+      sanitizedSettings.googleCalendarId = s.googleCalendarId;
+    }
+    if (typeof s.googleCalendarRemindersEnabled === 'boolean') {
+      sanitizedSettings.googleCalendarRemindersEnabled = s.googleCalendarRemindersEnabled;
+    }
+    if (typeof s.recreateDeletedEvents === 'boolean') {
+      sanitizedSettings.recreateDeletedEvents = s.recreateDeletedEvents;
+    }
+    if (Object.keys(sanitizedSettings).length > 0) {
+      await updateUserSettingsData(uid, sanitizedSettings);
+    }
   }
 
   if (Array.isArray(parsed.categories)) {
@@ -1069,35 +1185,40 @@ export async function restoreUserBackupJson(
     if (!rem.title || !rem.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(rem.dueDate)) continue;
     const id = generateSafeId('rem');
     const path = `users/${uid}/reminders/${id}`;
+    const restoredDoc = {
+      ownerId: uid,
+      title: clampString(rem.title, 160),
+      description: clampString(rem.description || '', 1000),
+      category: clampString(rem.category || 'Other', 64),
+      isPayment: Boolean(rem.isPayment),
+      amount: sanitizeAmount(rem.amount),
+      currency: rem.currency || 'INR',
+      dueDate: rem.dueDate,
+      dueTime: rem.dueTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(rem.dueTime) ? rem.dueTime : '09:00',
+      priority: rem.priority || 'medium',
+      status: rem.status || 'pending',
+      repeatFrequency: rem.repeatFrequency || 'none',
+      customIntervalDays: Math.max(0, Math.min(3650, Math.floor(rem.customIntervalDays || 0))),
+      recurringSeriesId: clampString(rem.recurringSeriesId || '', 128),
+      occurrenceNumber: Math.max(1, Math.min(10000, Math.floor(rem.occurrenceNumber || 1))),
+      sevenDayReminderEnabled: rem.sevenDayReminderEnabled !== false,
+      notifyBrowser: rem.notifyBrowser !== false,
+      notifyPush: rem.notifyPush !== false,
+      notifyEmail: Boolean(rem.notifyEmail),
+      notifyInApp: rem.notifyInApp !== false,
+      notes: clampString(rem.notes || '', 1500),
+      addToGoogleCalendar: rem.addToGoogleCalendar !== false,
+      ...(rem.completedAt ? { completedAt: clampString(rem.completedAt, 40) } : {}),
+      ...(rem.paymentReference ? { paymentReference: clampString(rem.paymentReference, 120) } : {}),
+    };
     try {
       await setDoc(doc(db, 'users', uid, 'reminders', id), {
-        ownerId: uid,
-        title: clampString(rem.title, 160),
-        description: clampString(rem.description || '', 1000),
-        category: clampString(rem.category || 'Other', 64),
-        isPayment: Boolean(rem.isPayment),
-        amount: sanitizeAmount(rem.amount),
-        currency: rem.currency || 'INR',
-        dueDate: rem.dueDate,
-        dueTime: rem.dueTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(rem.dueTime) ? rem.dueTime : '09:00',
-        priority: rem.priority || 'medium',
-        status: rem.status || 'pending',
-        repeatFrequency: rem.repeatFrequency || 'none',
-        customIntervalDays: Math.max(0, Math.min(3650, Math.floor(rem.customIntervalDays || 0))),
-        recurringSeriesId: clampString(rem.recurringSeriesId || '', 128),
-        occurrenceNumber: Math.max(1, Math.min(10000, Math.floor(rem.occurrenceNumber || 1))),
-        sevenDayReminderEnabled: rem.sevenDayReminderEnabled !== false,
-        notifyBrowser: rem.notifyBrowser !== false,
-        notifyPush: rem.notifyPush !== false,
-        notifyEmail: Boolean(rem.notifyEmail),
-        notifyInApp: rem.notifyInApp !== false,
-        notes: clampString(rem.notes || '', 1500),
-        ...(rem.completedAt ? { completedAt: clampString(rem.completedAt, 40) } : {}),
-        ...(rem.paymentReference ? { paymentReference: clampString(rem.paymentReference, 120) } : {}),
+        ...restoredDoc,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       remindersRestored++;
+      enqueueReminderCalendarSync('restore', { id, ...restoredDoc } as Reminder);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
     }

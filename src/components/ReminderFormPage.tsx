@@ -78,8 +78,9 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
   );
   const [notifyInApp, setNotifyInApp] = useState(editingReminder?.notifyInApp ?? settings.inAppNotifications);
   const [notifyBrowser, setNotifyBrowser] = useState(editingReminder?.notifyBrowser ?? settings.pushNotifications);
-  const [notifyPush, setNotifyPush] = useState(editingReminder?.notifyPush ?? settings.pushNotifications);
-  const [notifyEmail, setNotifyEmail] = useState(editingReminder?.notifyEmail ?? settings.emailNotifications);
+  const [addToGoogleCalendar, setAddToGoogleCalendar] = useState(
+    editingReminder?.addToGoogleCalendar ?? (settings.googleCalendarSyncEnabled !== false)
+  );
   const [notes, setNotes] = useState(editingReminder?.notes ?? '');
   const [paymentReference, setPaymentReference] = useState(editingReminder?.paymentReference ?? '');
   const [attachmentName, setAttachmentName] = useState(editingReminder?.attachmentName ?? '');
@@ -213,9 +214,10 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
           customIntervalDays: repeatFrequency === 'custom' ? Math.max(1, Number(customIntervalDays) || 30) : 0,
           sevenDayReminderEnabled,
           notifyBrowser,
-          notifyPush,
-          notifyEmail,
+          notifyPush: false,
+          notifyEmail: false,
           notifyInApp,
+          addToGoogleCalendar,
           notes: notes.trim(),
           paymentReference: paymentReference.trim(),
           attachmentName,
@@ -520,6 +522,15 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={addToGoogleCalendar}
+                  onChange={(e) => setAddToGoogleCalendar(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                Sync to Google Calendar
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={notifyInApp}
                   onChange={(e) => setNotifyInApp(e.target.checked)}
                   className="rounded border-slate-300 text-blue-600"
@@ -534,24 +545,6 @@ export const ReminderFormPage: React.FC<ReminderFormPageProps> = ({
                   className="rounded border-slate-300 text-blue-600"
                 />
                 Browser Notification
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notifyPush}
-                  onChange={(e) => setNotifyPush(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                PWA Push
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notifyEmail}
-                  onChange={(e) => setNotifyEmail(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                Email (SMTP)
               </label>
             </div>
 

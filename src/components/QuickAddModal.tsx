@@ -53,9 +53,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         customIntervalDays: 0,
         sevenDayReminderEnabled: settings.sevenDayReminderEnabled,
         notifyBrowser: settings.pushNotifications,
-        notifyPush: settings.pushNotifications,
-        notifyEmail: settings.emailNotifications,
+        notifyPush: false,
+        notifyEmail: false,
         notifyInApp: settings.inAppNotifications,
+        addToGoogleCalendar: settings.googleCalendarSyncEnabled !== false,
         notes: '',
       });
       setAmount('');

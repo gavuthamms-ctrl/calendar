@@ -2,5 +2,5 @@
   "name": "MyReminder",
   "description": "Smart personal reminder and payment management system with seven-day countdown alerts, monthly calendar, recurring bills, reports, and cross-device cloud sync.",
   "requestFramePermissions": ["microphone"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

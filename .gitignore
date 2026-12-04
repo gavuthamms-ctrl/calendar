@@ -5,5 +5,4 @@ coverage/
 .DS_Store
 *.log
 .env*
-!.env.example
-.myreminder-scheduler-state.json
+dev-dist/

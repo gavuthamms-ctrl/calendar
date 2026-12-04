@@ -27,6 +27,7 @@ export type NotificationType =
 
 export type NotificationChannel = 'in_app' | 'browser' | 'push' | 'email';
 export type NotificationDeliveryStatus = 'pending' | 'sent' | 'failed' | 'retried';
+export type GoogleCalendarSyncStatus = 'synced' | 'pending' | 'error';
 
 export type NavPage =
   | 'dashboard'
@@ -66,6 +67,10 @@ export interface UserSettings {
   dateFormat: DateFormatOption;
   currency: CurrencyCode;
   theme: ThemeMode;
+  googleCalendarSyncEnabled?: boolean;
+  googleCalendarId?: string;
+  googleCalendarRemindersEnabled?: boolean;
+  recreateDeletedEvents?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -110,6 +115,11 @@ export interface Reminder {
   attachmentType?: string;
   attachmentSize?: number;
   attachmentDataUrl?: string;
+  addToGoogleCalendar?: boolean;
+  googleEventId?: string;
+  googleSyncedAt?: string;
+  googleSyncStatus?: GoogleCalendarSyncStatus;
+  googleSyncError?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -251,6 +261,10 @@ export const DEFAULT_USER_SETTINGS: Omit<UserSettings, 'ownerId'> = {
   dateFormat: 'DD MMM YYYY',
   currency: 'INR',
   theme: 'light',
+  googleCalendarSyncEnabled: true,
+  googleCalendarId: 'primary',
+  googleCalendarRemindersEnabled: true,
+  recreateDeletedEvents: true,
 };
 
 export interface QuickAddTemplate {

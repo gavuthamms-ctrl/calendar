@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { BellRing, CalendarCheck2, CheckCircle2, ShieldCheck, Smartphone } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import { acceptCalendarAccessToken } from '../lib/googleCalendar.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 export const AuthGate: React.FC = () => {
@@ -12,10 +13,19 @@ export const AuthGate: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      await signInWithPopup(auth, googleAuthProvider);
+      const result = await signInWithPopup(auth, googleAuthProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      void acceptCalendarAccessToken(credential?.accessToken, result.user.email);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to complete sign-in.';
-      setError(msg.replace(/^Firebase:\s*/i, ''));
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('Sign-in popup was closed before completing. Click Continue with Google to try again.');
+      } else if (code === 'auth/popup-blocked') {
+        setError('Your browser blocked the sign-in popup. Please allow popups for this site and try again.');
+      } else {
+        const msg = err instanceof Error ? err.message : 'Unable to complete sign-in.';
+        setError(msg.replace(/^Firebase:\s*/i, ''));
+      }
     } finally {
       setLoading(false);
     }
@@ -44,18 +54,18 @@ export const AuthGate: React.FC = () => {
             Never miss an insurance renewal, EMI, utility bill, or personal commitment.
           </h1>
           <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-            MyReminder organizes your monthly payments and everyday tasks in one calm workspace, calculates
-            automatic seven-day countdown alerts in your local timezone, and keeps every device synchronized.
+            MyReminder organizes your monthly payments and everyday tasks in one calm workspace, automatically
+            syncs every reminder to your Google Calendar with 7-day alerts, and keeps every device in sync.
           </p>
 
           <div className="pt-2 grid sm:grid-cols-3 gap-6 border-t border-slate-200 dark:border-slate-800">
             <div className="pt-4 space-y-1.5">
               <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
                 <BellRing className="w-4 h-4 shrink-0" />
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">7-Day Engine</span>
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">Google Calendar Sync</span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Daily countdown alerts from 7 days prior until the due date, deduplicated automatically.
+                Every task and payment is automatically added to Google Calendar with 7, 5, 3, and 1-day alerts.
               </p>
             </div>
             <div className="pt-4 space-y-1.5">
@@ -85,8 +95,8 @@ export const AuthGate: React.FC = () => {
               Sign in to your workspace
             </h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              Use your Google account to sync reminders, recurring payments, and notification history across
-              phone, laptop, and desktop.
+              Sign in with Google to sync reminders, recurring payments, and automatically create events on
+              your Google Calendar.
             </p>
 
             {error && (
@@ -126,6 +136,10 @@ export const AuthGate: React.FC = () => {
             </button>
 
             <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 space-y-2.5 text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Requests Google Calendar access so reminders appear automatically on your calendar</span>
+              </div>
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>Default currency INR (₹) &amp; Asia/Kolkata timezone (customizable anytime)</span>

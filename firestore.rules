@@ -51,6 +51,12 @@ service cloud.firestore {
       return val is string && val.size() == 5 && val.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
     }
 
+    function isValidGoogleEventId(val) {
+      return val is string
+        && val.size() <= 1024
+        && (val.size() == 0 || (val.size() >= 5 && val.matches('^[a-v0-9]+$')));
+    }
+
     // Standalone Validation Blueprints
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -75,7 +81,10 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'defaultReminderTime', 'sevenDayReminderEnabled', 'dailyNotificationEnabled',
           'overdueAlertsEnabled', 'emailNotifications', 'pushNotifications', 'inAppNotifications',
-          'timezone', 'dateFormat', 'currency', 'theme', 'createdAt', 'updatedAt'
+          'timezone', 'dateFormat', 'currency', 'theme',
+          'googleCalendarSyncEnabled', 'googleCalendarId', 'googleCalendarRemindersEnabled',
+          'recreateDeletedEvents',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
         && data.ownerId == userId
@@ -90,6 +99,10 @@ service cloud.firestore {
         && data.dateFormat is string && data.dateFormat in ['DD MMM YYYY', 'YYYY-MM-DD', 'MM/DD/YYYY', 'DD/MM/YYYY']
         && isValidCurrency(data.currency)
         && data.theme is string && data.theme in ['light', 'dark', 'system']
+        && (!('googleCalendarSyncEnabled' in data) || data.googleCalendarSyncEnabled is bool)
+        && (!('googleCalendarId' in data) || (data.googleCalendarId is string && data.googleCalendarId.size() >= 1 && data.googleCalendarId.size() <= 256))
+        && (!('googleCalendarRemindersEnabled' in data) || data.googleCalendarRemindersEnabled is bool)
+        && (!('recreateDeletedEvents' in data) || data.recreateDeletedEvents is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -121,6 +134,7 @@ service cloud.firestore {
           'notifyBrowser', 'notifyPush', 'notifyEmail', 'notifyInApp',
           'snoozedUntil', 'completedAt', 'notes', 'paymentReference',
           'attachmentName', 'attachmentType', 'attachmentSize', 'attachmentDataUrl',
+          'addToGoogleCalendar', 'googleEventId', 'googleSyncedAt', 'googleSyncStatus', 'googleSyncError',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
@@ -152,6 +166,11 @@ service cloud.firestore {
         && (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80))
         && (!('attachmentSize' in data) || (data.attachmentSize is int && data.attachmentSize >= 0 && data.attachmentSize <= 262144))
         && (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 280000))
+        && (!('addToGoogleCalendar' in data) || data.addToGoogleCalendar is bool)
+        && (!('googleEventId' in data) || isValidGoogleEventId(data.googleEventId))
+        && (!('googleSyncedAt' in data) || (data.googleSyncedAt is string && data.googleSyncedAt.size() <= 40))
+        && (!('googleSyncStatus' in data) || (data.googleSyncStatus is string && data.googleSyncStatus in ['synced', 'pending', 'error']))
+        && (!('googleSyncError' in data) || (data.googleSyncError is string && data.googleSyncError.size() <= 200))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -293,7 +312,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'defaultReminderTime', 'sevenDayReminderEnabled', 'dailyNotificationEnabled',
             'overdueAlertsEnabled', 'emailNotifications', 'pushNotifications', 'inAppNotifications',
-            'timezone', 'dateFormat', 'currency', 'theme', 'updatedAt'
+            'timezone', 'dateFormat', 'currency', 'theme',
+            'googleCalendarSyncEnabled', 'googleCalendarId', 'googleCalendarRemindersEnabled',
+            'recreateDeletedEvents',
+            'updatedAt'
           ]);
         allow delete: if isVerifiedOwner(userId) && isValidId(settingId);
       }
@@ -342,7 +364,8 @@ service cloud.firestore {
               'dueDate', 'dueTime', 'priority', 'repeatFrequency', 'customIntervalDays',
               'sevenDayReminderEnabled', 'notifyBrowser', 'notifyPush', 'notifyEmail',
               'notifyInApp', 'notes', 'paymentReference', 'attachmentName',
-              'attachmentType', 'attachmentSize', 'attachmentDataUrl', 'updatedAt'
+              'attachmentType', 'attachmentSize', 'attachmentDataUrl',
+              'addToGoogleCalendar', 'updatedAt'
             ])
             ||
             // Action: Complete / Reopen / Cancel Reminder
@@ -353,6 +376,11 @@ service cloud.firestore {
             // Action: Postpone or Snooze Reminder
             incoming().diff(existing()).affectedKeys().hasOnly([
               'dueDate', 'dueTime', 'snoozedUntil', 'updatedAt'
+            ])
+            ||
+            // Action: Update Google Calendar Sync Metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'googleEventId', 'googleSyncedAt', 'googleSyncStatus', 'googleSyncError', 'updatedAt'
             ])
           );
         allow delete: if isVerifiedOwner(userId) && isValidId(reminderId);
