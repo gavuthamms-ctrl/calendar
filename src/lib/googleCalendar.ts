@@ -73,6 +73,7 @@ let processingQueue = false;
 let activeQueuePromise: Promise<void> | null = null;
 let retryTimerId: ReturnType<typeof setTimeout> | null = null;
 let broadcastChannel: BroadcastChannel | null = null;
+let sessionOutboxHydratedUid: string | null = null;
 
 let state: CalendarSyncState = {
   status: 'not_connected',
@@ -88,11 +89,24 @@ let state: CalendarSyncState = {
 const listeners = new Set<(next: CalendarSyncState) => void>();
 
 function emitState(partial?: Partial<CalendarSyncState>): void {
-  state = {
+  const next: CalendarSyncState = {
     ...state,
     ...partial,
     pendingCount: outbox.size,
   };
+  if (
+    next.status === state.status &&
+    next.accountEmail === state.accountEmail &&
+    next.lastSyncAt === state.lastSyncAt &&
+    next.pendingCount === state.pendingCount &&
+    next.failedCount === state.failedCount &&
+    next.isSyncing === state.isSyncing &&
+    next.lastError === state.lastError &&
+    next.hasEverConnected === state.hasEverConnected
+  ) {
+    return;
+  }
+  state = next;
   listeners.forEach((listener) => {
     try {
       listener(state);
@@ -368,6 +382,7 @@ export async function connectGoogleCalendarWithPopup(user?: User | null): Promis
 export function disconnectGoogleCalendar(): void {
   clearMemoryToken();
   outbox.clear();
+  sessionOutboxHydratedUid = null;
   clearNonSecretOutboxSession();
   if (retryTimerId) {
     globalThis.clearTimeout(retryTimerId);
@@ -389,6 +404,7 @@ export function resetCalendarSyncOnSignOut(): void {
   currentUid = null;
   currentSettings = null;
   outbox.clear();
+  sessionOutboxHydratedUid = null;
   clearNonSecretOutboxSession();
   if (retryTimerId) {
     globalThis.clearTimeout(retryTimerId);
@@ -588,6 +604,13 @@ export function processOutboxQueue(): Promise<void> {
     emitState({ isSyncing: false });
     return Promise.resolve();
   }
+  if (!isTokenValid()) {
+    emitState({
+      status: state.status === 'not_connected' ? 'not_connected' : 'needs_reconnect',
+      isSyncing: false,
+    });
+    return Promise.resolve();
+  }
 
   processingQueue = true;
   emitState({ isSyncing: true });
@@ -733,16 +756,25 @@ export function enqueueReminderCalendarSync(
   persistNonSecretOutboxToSession();
   emitState();
 
-  if (action !== 'delete' && reminder.status !== 'cancelled') {
+  const targetEventId = reminder.googleEventId || deriveGoogleEventId(reminder.id);
+  const needsMetaUpdate =
+    action !== 'delete' &&
+    reminder.status !== 'cancelled' &&
+    (reminder.googleSyncStatus !== 'pending' ||
+      reminder.googleEventId !== targetEventId ||
+      Boolean(reminder.googleSyncError));
+  if (needsMetaUpdate) {
     void persistMetaSafe(reminder.ownerId, reminder.id, {
-      googleEventId: reminder.googleEventId || deriveGoogleEventId(reminder.id),
+      googleEventId: targetEventId,
       googleSyncedAt: reminder.googleSyncedAt || '',
       googleSyncStatus: 'pending',
       googleSyncError: '',
     });
   }
 
-  void processOutboxQueue();
+  if (isTokenValid()) {
+    void processOutboxQueue();
+  }
 }
 
 /**
@@ -765,7 +797,9 @@ export function enqueueReminderCalendarDelete(
   });
   persistNonSecretOutboxToSession();
   emitState();
-  void processOutboxQueue();
+  if (isTokenValid()) {
+    void processOutboxQueue();
+  }
 }
 
 /**
@@ -814,22 +848,46 @@ export async function syncAllRemindersToCalendar(
 export function reconcilePendingCalendarSyncs(uid: string, reminders: Reminder[], settings: UserSettings): void {
   if (settings.googleCalendarSyncEnabled === false) return;
   const byId = new Map(reminders.map((r) => [r.id, r]));
+  let mutated = false;
 
-  const stored = loadNonSecretOutboxIds(uid);
-  for (const item of stored) {
-    if (item.action === 'delete') {
-      enqueueReminderCalendarDelete(uid, item.reminderId, settings);
-    } else {
-      const rem = byId.get(item.reminderId);
-      if (rem) {
-        enqueueReminderCalendarSync('update', rem, settings);
+  if (sessionOutboxHydratedUid !== uid) {
+    sessionOutboxHydratedUid = uid;
+    const stored = loadNonSecretOutboxIds(uid);
+    for (const item of stored) {
+      if (outbox.has(item.reminderId)) continue;
+      if (item.action === 'delete') {
+        outbox.set(item.reminderId, {
+          reminderId: item.reminderId,
+          uid,
+          action: 'delete',
+          attempts: 0,
+          nextAttemptAt: Date.now(),
+        });
+        mutated = true;
+      } else {
+        const rem = byId.get(item.reminderId);
+        if (rem && rem.status !== 'cancelled') {
+          const action = decideCalendarSyncAction('update', rem, true);
+          if (action !== 'skip') {
+            outbox.set(rem.id, {
+              reminderId: rem.id,
+              uid,
+              action,
+              reminder: rem,
+              attempts: 0,
+              nextAttemptAt: Date.now(),
+            });
+            mutated = true;
+          }
+        }
       }
     }
   }
 
   for (const rem of reminders) {
     if (rem.status !== 'cancelled' && rem.addToGoogleCalendar !== false && rem.googleSyncStatus === 'pending') {
-      if (!outbox.has(rem.id)) {
+      const existing = outbox.get(rem.id);
+      if (!existing) {
         outbox.set(rem.id, {
           reminderId: rem.id,
           uid,
@@ -838,12 +896,17 @@ export function reconcilePendingCalendarSyncs(uid: string, reminders: Reminder[]
           attempts: 0,
           nextAttemptAt: Date.now(),
         });
+        mutated = true;
+      } else if (existing.reminder !== rem) {
+        existing.reminder = rem;
       }
     }
   }
 
-  persistNonSecretOutboxToSession();
-  emitState();
+  if (mutated) {
+    persistNonSecretOutboxToSession();
+    emitState();
+  }
   if (outbox.size > 0 && isTokenValid()) {
     void processOutboxQueue();
   }

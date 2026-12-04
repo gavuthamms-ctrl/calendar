@@ -14,6 +14,8 @@ import {
   executeCalendarOperation,
   getCalendarSyncState,
   processOutboxQueue,
+  reconcilePendingCalendarSyncs,
+  subscribeCalendarSyncState,
 } from '../src/lib/googleCalendar.ts';
 import { DEFAULT_USER_SETTINGS, Reminder, UserSettings } from '../src/types.ts';
 
@@ -312,6 +314,38 @@ describe('Retry/Backoff & Calendar REST Error Handling (Mocked Fetch)', () => {
     const st = getCalendarSyncState();
     expect(st.status).toBe('needs_reconnect');
     expect(st.pendingCount).toBe(1);
+  });
+
+  it('reconcilePendingCalendarSyncs is idempotent and never triggers redundant state or Firestore writes', () => {
+    const persistSpy = vi.fn(async () => {});
+    const listenerSpy = vi.fn();
+
+    __setCalendarTestHooks({
+      token: null,
+      settings: baseSettings,
+      persistMeta: persistSpy,
+    });
+
+    const unsub = subscribeCalendarSyncState(listenerSpy);
+    listenerSpy.mockClear();
+
+    const pendingRem: Reminder = {
+      ...samplePaymentReminder,
+      googleSyncStatus: 'pending',
+    };
+
+    // First call adds pending reminder to outbox and emits once
+    reconcilePendingCalendarSyncs('user_123', [pendingRem], baseSettings);
+    expect(listenerSpy).toHaveBeenCalledTimes(1);
+    expect(persistSpy).not.toHaveBeenCalled();
+
+    // Repeated calls (e.g. from React effect re-runs / Firestore snapshots) must be complete no-ops
+    reconcilePendingCalendarSyncs('user_123', [{ ...pendingRem }], baseSettings);
+    reconcilePendingCalendarSyncs('user_123', [{ ...pendingRem }], baseSettings);
+    expect(listenerSpy).toHaveBeenCalledTimes(1);
+    expect(persistSpy).not.toHaveBeenCalled();
+
+    unsub();
   });
 });
 
