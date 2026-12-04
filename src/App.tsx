@@ -213,7 +213,7 @@ function MyReminderWorkspace() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Global unhandled promise rejection listener (sanitizes tokens and surfaces a safe toast)
+  // Global unhandled promise rejection listener (sanitizes tokens and ignores benign Vite HMR WebSocket closures)
   useEffect(() => {
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
       const reason = event.reason;
@@ -221,8 +221,23 @@ function MyReminderWorkspace() {
         event.preventDefault();
         return;
       }
-      const rawMsg = reason instanceof Error ? reason.message : String(reason || '');
-      const clean = rawMsg
+      const rawMsg =
+        reason instanceof Error
+          ? `${reason.message} ${reason.stack || ''}`
+          : typeof reason === 'string'
+            ? reason
+            : '';
+
+      // Ignore Vite dev HMR WebSocket closures (HMR is disabled in this environment) and empty cancellation rejections
+      if (
+        !rawMsg.trim() ||
+        /WebSocket closed without opened|@vite\/client|Failed to fetch dynamically imported module/i.test(rawMsg)
+      ) {
+        event.preventDefault();
+        return;
+      }
+
+      const clean = (reason instanceof Error ? reason.message : rawMsg)
         .replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [redacted]')
         .replace(/ya29\.[A-Za-z0-9._\-]+/gi, '[redacted]')
         .slice(0, 180);
@@ -420,6 +435,8 @@ function MyReminderWorkspace() {
           'info'
         );
       }
+    } catch {
+      // Non-fatal background sync error (e.g. transient offline state); will retry on next change
     } finally {
       engineRunningRef.current = false;
     }

@@ -22,6 +22,7 @@ const IN_APP_PATTERNS: { pattern: RegExp; name: string }[] = [
   { pattern: /Snapchat/i, name: 'Snapchat' },
   { pattern: /MicroMessenger/i, name: 'WeChat' },
   { pattern: /Twitter/i, name: 'X / Twitter' },
+  { pattern: /;\s*wv\)/i, name: 'Android WebView' },
 ];
 
 /**
@@ -149,6 +150,15 @@ export async function consumeRedirectAuthResult(): Promise<RedirectSignInOutcome
       error: null,
     };
   } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return {
+        user: null,
+        accessToken: null,
+        error: `"${host}" is not authorized for Google Sign-In in Firebase yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`,
+      };
+    }
     const message = err instanceof Error ? err.message : 'Unable to complete Google redirect sign-in.';
     return { user: null, accessToken: null, error: message };
   }

@@ -104,8 +104,7 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: true,
-        type: 'module',
+        enabled: false,
       },
     }),
   ],
@@ -118,6 +117,7 @@ export default defineConfig({
     port: 3000,
     host: '0.0.0.0',
     hmr: false,
+    ws: false,
     watch: null,
   },
   preview: {

@@ -45,7 +45,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
       }
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setError(
+          `"${host}" is not authorized for Google Sign-In in Firebase yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains (and add "${window.location.origin}" to Authorized JavaScript origins in Google Cloud OAuth settings).`
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setError('Sign-in popup was closed before completing. Click Continue with Google to try again.');
       } else if (code === 'auth/popup-blocked') {
         setError('Your browser blocked the sign-in popup. Please allow popups for this site and try again.');
