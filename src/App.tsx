@@ -1,28 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
-  AlertCircle,
-  BarChart3,
-  Bell,
-  Calendar,
-  CalendarCheck2,
-  CalendarRange,
-  CheckCircle2,
-  Clock,
-  CreditCard,
-  LayoutDashboard,
-  ListTodo,
-  Menu,
-  Moon,
-  Plus,
-  PlusCircle,
-  Search,
-  Settings,
-  Sun,
-  User as UserIcon,
-  X,
-} from 'lucide-react';
-import {
   CalendarPullChange,
   CustomCategory,
   DEFAULT_USER_SETTINGS,
@@ -98,51 +76,45 @@ import { CalendarPage } from './components/CalendarPage.tsx';
 import { DashboardPage } from './components/DashboardPage.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { NotificationsPage } from './components/NotificationsPage.tsx';
-import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PaymentsPage } from './components/PaymentsPage.tsx';
 import { ProfileSettingsPage } from './components/ProfileSettingsPage.tsx';
-import { PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { PWAUpdateBanner } from './components/PWAUpdateBanner.tsx';
 import { QuickAddModal } from './components/QuickAddModal.tsx';
 import { ReminderFormPage } from './components/ReminderFormPage.tsx';
 import { RemindersListPage } from './components/RemindersListPage.tsx';
 import { ReportsPage } from './components/ReportsPage.tsx';
+import { AppShell } from './components/layout/AppShell.tsx';
+import { CommandPalette } from './components/layout/CommandPalette.tsx';
+import { EventDrawer } from './components/timeline/EventDrawer.tsx';
+import { ToastItem, ToastTone } from './components/ui/Toast.tsx';
 
-interface NavGroup {
-  label: string;
-  items: { id: NavPage; label: string; icon: React.ComponentType<{ className?: string }> }[];
+function reminderToInput(rem: Reminder, fallbackTz: string): ReminderInput {
+  return {
+    title: rem.title,
+    description: rem.description || '',
+    category: rem.category,
+    isPayment: rem.isPayment,
+    amount: rem.amount,
+    currency: rem.currency,
+    dueDate: rem.dueDate,
+    dueTime: rem.dueTime,
+    timezone: rem.timezone || fallbackTz,
+    priority: rem.priority,
+    repeatFrequency: rem.repeatFrequency,
+    customIntervalDays: rem.customIntervalDays || 0,
+    sevenDayReminderEnabled: rem.sevenDayReminderEnabled,
+    notifyBrowser: rem.notifyBrowser,
+    notifyPush: rem.notifyPush,
+    notifyEmail: rem.notifyEmail,
+    notifyInApp: rem.notifyInApp,
+    notes: rem.notes || '',
+    paymentReference: rem.paymentReference || '',
+    attachmentName: rem.attachmentName || '',
+    attachmentType: rem.attachmentType || '',
+    attachmentSize: rem.attachmentSize || 0,
+    attachmentDataUrl: rem.attachmentDataUrl || '',
+    addToGoogleCalendar: rem.addToGoogleCalendar !== false,
+  };
 }
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    label: 'Overview',
-    items: [
-      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'add-reminder', label: 'Add Reminder', icon: PlusCircle },
-      { id: 'all-reminders', label: 'All Reminders', icon: ListTodo },
-    ],
-  },
-  {
-    label: 'Schedule & Tracking',
-    items: [
-      { id: 'calendar', label: 'Monthly Calendar', icon: Calendar },
-      { id: 'weekly', label: 'Weekly Planner', icon: CalendarRange },
-      { id: 'payments', label: 'Payments', icon: CreditCard },
-      { id: 'upcoming', label: 'Upcoming', icon: Clock },
-      { id: 'overdue', label: 'Overdue', icon: AlertCircle },
-      { id: 'completed', label: 'Completed', icon: CheckCircle2 },
-    ],
-  },
-  {
-    label: 'Insights & Account',
-    items: [
-      { id: 'notifications', label: 'Notifications', icon: Bell },
-      { id: 'reports', label: 'Reports', icon: BarChart3 },
-      { id: 'profile', label: 'Profile', icon: UserIcon },
-      { id: 'settings', label: 'Settings', icon: Settings },
-    ],
-  },
-];
 
 function MyReminderWorkspace() {
   const isOnline = useOnlineStatus();
@@ -153,6 +125,7 @@ function MyReminderWorkspace() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<UserSettings>({ ownerId: '', ...DEFAULT_USER_SETTINGS });
   const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [remindersLoaded, setRemindersLoaded] = useState(false);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
   const [customCategories, setCustomCategories] = useState<CustomCategory[]>([]);
@@ -163,36 +136,82 @@ function MyReminderWorkspace() {
 
   const [activePage, setActivePage] = useState<NavPage>('dashboard');
   const [editingReminder, setEditingReminder] = useState<Reminder | null>(null);
+  const [selectedReminderId, setSelectedReminderId] = useState<string | null>(null);
   const [prefillDate, setPrefillDate] = useState<string | undefined>(undefined);
   const [prefillIsPayment, setPrefillIsPayment] = useState<boolean>(false);
   const [calendarFocusDate, setCalendarFocusDate] = useState<string | undefined>(undefined);
 
-  const [globalSearch, setGlobalSearch] = useState('');
+  const [globalSearch] = useState('');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [quickAddDate, setQuickAddDate] = useState<string | undefined>(undefined);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const engineRunningRef = useRef(false);
   const initialBackfillDoneRef = useRef(false);
   const reconnectCheckedRef = useRef(false);
   const authSessionIdRef = useRef(0);
   const lastListenerToastAtRef = useRef(0);
+  const toastCounterRef = useRef(0);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 4500);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const pushToast = useCallback(
+    (
+      message: string,
+      options?: {
+        tone?: ToastTone;
+        undoLabel?: string;
+        onUndo?: () => void | Promise<void>;
+        durationMs?: number;
+      }
+    ) => {
+      const id = `toast_${Date.now()}_${++toastCounterRef.current}`;
+      const item: ToastItem = {
+        id,
+        message,
+        tone: options?.tone ?? 'info',
+        undoLabel: options?.undoLabel,
+        onUndo: options?.onUndo,
+      };
+      setToasts((prev) => [...prev.slice(-3), item]);
+      const timeoutMs = options?.durationMs ?? (options?.onUndo ? 6500 : 4500);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, timeoutMs);
+    },
+    []
+  );
+
+  const showToast = useCallback(
+    (msg: string, tone: ToastTone = 'info') => {
+      pushToast(msg, { tone });
+    },
+    [pushToast]
+  );
 
   const showFriendlyError = useCallback(
     (err: unknown, fallback: string) => {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const { userMessage } = classifyFirestoreError(err);
-      showToast(userMessage || (err instanceof Error ? err.message : fallback));
+      pushToast(userMessage || (err instanceof Error ? err.message : fallback), { tone: 'error' });
     },
-    [showToast]
+    [pushToast]
   );
+
+  // Global Cmd/Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Global unhandled promise rejection listener (sanitizes tokens and surfaces a safe toast)
   useEffect(() => {
@@ -208,12 +227,14 @@ function MyReminderWorkspace() {
         .replace(/ya29\.[A-Za-z0-9._\-]+/gi, '[redacted]')
         .slice(0, 180);
       console.error('Unhandled promise rejection:', clean);
-      showToast('An unexpected background error occurred. Your local data is safe.');
+      pushToast('An unexpected background error occurred. Your local data is safe.', {
+        tone: 'warning',
+      });
       event.preventDefault();
     };
     window.addEventListener('unhandledrejection', onUnhandledRejection);
     return () => window.removeEventListener('unhandledrejection', onUnhandledRejection);
-  }, [showToast]);
+  }, [pushToast]);
 
   // Complete any in-flight Google OAuth signInWithRedirect / reauthenticateWithRedirect on app load
   useEffect(() => {
@@ -273,7 +294,7 @@ function MyReminderWorkspace() {
       const now = Date.now();
       if (now - lastListenerToastAtRef.current > 8000) {
         lastListenerToastAtRef.current = now;
-        showToast(friendlyMessage);
+        pushToast(friendlyMessage, { tone: 'warning' });
       }
     };
 
@@ -292,6 +313,8 @@ function MyReminderWorkspace() {
         setBannerDismissed(false);
         setProfile(null);
         setReminders([]);
+        setRemindersLoaded(false);
+        setSelectedReminderId(null);
         setPayments([]);
         setNotificationLogs([]);
         setCustomCategories([]);
@@ -299,6 +322,7 @@ function MyReminderWorkspace() {
         return;
       }
 
+      setRemindersLoaded(false);
       setRedirectAuthError(null);
       try {
         await ensureUserBootstrap(user);
@@ -316,7 +340,14 @@ function MyReminderWorkspace() {
       unsubs = [
         subscribeUserProfile(user.uid, setProfile, onListenerError),
         subscribeUserSettings(user.uid, setSettings, onListenerError),
-        subscribeReminders(user.uid, setReminders, onListenerError),
+        subscribeReminders(
+          user.uid,
+          (nextReminders) => {
+            setReminders(nextReminders);
+            setRemindersLoaded(true);
+          },
+          onListenerError
+        ),
         subscribePaymentHistory(user.uid, setPayments, onListenerError),
         subscribeNotificationLogs(user.uid, setNotificationLogs, onListenerError),
         subscribeCustomCategories(user.uid, setCustomCategories, onListenerError),
@@ -329,7 +360,7 @@ function MyReminderWorkspace() {
       unsubAuth();
       unsubs.forEach((u) => u());
     };
-  }, [showToast, showFriendlyError]);
+  }, [pushToast, showFriendlyError]);
 
   // After a page reload, Firebase Auth persists the user session while the Google Calendar OAuth
   // token is kept strictly in memory. Surface the one-click Reconnect banner without opening
@@ -363,6 +394,16 @@ function MyReminderWorkspace() {
 
   const todayIso = useMemo(() => getTodayInTimezone(settings.timezone), [settings.timezone]);
 
+  const selectedReminder = useMemo(
+    () => (selectedReminderId ? reminders.find((r) => r.id === selectedReminderId) ?? null : null),
+    [reminders, selectedReminderId]
+  );
+
+  const firstName = useMemo(() => {
+    const raw = profile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'there';
+    return raw.trim().split(/\s+/)[0] || 'there';
+  }, [profile?.displayName, authUser?.displayName, authUser?.email]);
+
   const runEngineNow = useCallback(async () => {
     if (!authUser || engineRunningRef.current || reminders.length === 0) return;
     engineRunningRef.current = true;
@@ -374,7 +415,10 @@ function MyReminderWorkspace() {
         settings
       );
       if (result.createdCount > 0) {
-        showToast(`${result.createdCount} daily countdown reminder${result.createdCount === 1 ? '' : 's'} logged.`);
+        showToast(
+          `${result.createdCount} daily countdown reminder${result.createdCount === 1 ? '' : 's'} logged.`,
+          'info'
+        );
       }
     } finally {
       engineRunningRef.current = false;
@@ -390,104 +434,226 @@ function MyReminderWorkspace() {
     return () => window.clearTimeout(timer);
   }, [authUser, reminders, settings, runEngineNow]);
 
-  const navigate = (page: NavPage, ctx?: { prefillDate?: string; isPayment?: boolean }) => {
-    if (page === 'add-reminder') {
-      setEditingReminder(null);
-      setPrefillDate(ctx?.prefillDate);
-      setPrefillIsPayment(Boolean(ctx?.isPayment));
-    }
-    if (page === 'calendar' && ctx?.prefillDate) {
-      setCalendarFocusDate(ctx.prefillDate);
-    }
-    setActivePage(page);
-    setMobileMenuOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  const navigate = useCallback(
+    (page: NavPage, ctx?: { prefillDate?: string; isPayment?: boolean }) => {
+      if (page === 'add-reminder') {
+        setEditingReminder(null);
+        setPrefillDate(ctx?.prefillDate);
+        setPrefillIsPayment(Boolean(ctx?.isPayment));
+      }
+      if ((page === 'calendar' || page === 'weekly') && ctx?.prefillDate) {
+        setCalendarFocusDate(ctx.prefillDate);
+      }
+      setActivePage(page);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
 
-  const handleSaveReminder = async (input: ReminderInput, existingId?: string) => {
+  const openQuickAdd = useCallback((dateIso?: string) => {
+    setQuickAddDate(dateIso);
+    setQuickAddOpen(true);
+  }, []);
+
+  const handleSaveReminder = async (
+    input: ReminderInput,
+    existingId?: string,
+    options?: { stayOnPage?: boolean }
+  ) => {
     if (!authUser) return;
     if (existingId) {
+      const existing = reminders.find((r) => r.id === existingId) ?? editingReminder;
       const outcome = await updateReminderDetails(
         authUser.uid,
         existingId,
         input,
-        editingReminder,
+        existing,
         settings.timezone
       );
       showToast(
         outcome.conflictDetected && outcome.conflictNotice
           ? outcome.conflictNotice
-          : 'Reminder updated and queued for Google Calendar sync.'
+          : 'Reminder updated and synced with Google Calendar.',
+        outcome.conflictDetected ? 'warning' : 'success'
       );
     } else {
       await createReminder(authUser.uid, input, settings.timezone);
-      showToast('Reminder created and synced across devices.');
+      showToast(`Added "${input.title}" and synced across devices.`, 'success');
     }
     setEditingReminder(null);
-    setActivePage('all-reminders');
+    if (!options?.stayOnPage) {
+      setActivePage('all-reminders');
+    }
   };
 
-  const handleCompleteReminder = async (rem: Reminder) => {
-    if (!authUser) return;
-    try {
-      const { nextOccurrenceDate } = await completeReminderAndHandleRecurrence(
-        authUser.uid,
-        rem,
-        payments,
-        settings.timezone
+  // Optimistic drag-to-reschedule (updates Firestore + patches Google Calendar, with Undo)
+  const handleRescheduleReminder = useCallback(
+    async (rem: Reminder, targetIsoDate: string) => {
+      if (!authUser || rem.dueDate === targetIsoDate) return;
+      const previousDate = rem.dueDate;
+
+      setReminders((prev) =>
+        prev.map((item) => (item.id === rem.id ? { ...item, dueDate: targetIsoDate } : item))
       );
-      if (nextOccurrenceDate) {
-        showToast(`Marked completed. Next recurring occurrence scheduled for ${nextOccurrenceDate}.`);
-      } else {
-        showToast(`"${rem.title}" marked completed.`);
+
+      try {
+        await updateReminderDetails(
+          authUser.uid,
+          rem.id,
+          { ...reminderToInput(rem, settings.timezone), dueDate: targetIsoDate },
+          rem,
+          settings.timezone
+        );
+
+        pushToast(`Moved "${rem.title}" to ${targetIsoDate}.`, {
+          tone: 'success',
+          undoLabel: 'Undo',
+          onUndo: async () => {
+            setReminders((prev) =>
+              prev.map((item) => (item.id === rem.id ? { ...item, dueDate: previousDate } : item))
+            );
+            await updateReminderDetails(
+              authUser.uid,
+              rem.id,
+              { ...reminderToInput(rem, settings.timezone), dueDate: previousDate },
+              { ...rem, dueDate: targetIsoDate },
+              settings.timezone
+            );
+            showToast(`Restored "${rem.title}" to ${previousDate}.`, 'info');
+          },
+        });
+      } catch (err) {
+        setReminders((prev) =>
+          prev.map((item) => (item.id === rem.id ? { ...item, dueDate: previousDate } : item))
+        );
+        showFriendlyError(err, 'Unable to reschedule reminder.');
       }
-    } catch (err) {
-      showFriendlyError(err, 'Unable to complete reminder.');
-    }
-  };
+    },
+    [authUser, settings.timezone, pushToast, showToast, showFriendlyError]
+  );
 
-  const handleReopenReminder = async (rem: Reminder) => {
-    if (!authUser) return;
-    try {
-      await reopenReminder(authUser.uid, rem);
-      showToast(`"${rem.title}" moved back to pending.`);
-    } catch (err) {
-      showFriendlyError(err, 'Unable to reopen reminder.');
-    }
-  };
+  // Optimistic completion with Undo (reopens the reminder)
+  const handleCompleteReminder = useCallback(
+    async (rem: Reminder) => {
+      if (!authUser) return;
+      const snapshot = rem;
+      setReminders((prev) =>
+        prev.map((item) => (item.id === rem.id ? { ...item, status: 'completed' } : item))
+      );
 
-  const handleDeleteReminder = async (rem: Reminder) => {
-    if (!authUser) return;
-    try {
-      await deleteReminderById(authUser.uid, rem.id);
-      showToast(`Deleted "${rem.title}".`);
-    } catch (err) {
-      showFriendlyError(err, 'Unable to delete reminder.');
-    }
-  };
+      try {
+        const { nextOccurrenceDate } = await completeReminderAndHandleRecurrence(
+          authUser.uid,
+          rem,
+          payments,
+          settings.timezone
+        );
+        const msg = nextOccurrenceDate
+          ? `Completed "${rem.title}". Next occurrence scheduled for ${nextOccurrenceDate}.`
+          : `Marked "${rem.title}" completed.`;
 
-  const handlePostponeReminder = async (rem: Reminder, days: number) => {
-    if (!authUser) return;
-    try {
-      const nextDate = await postponeReminder(authUser.uid, rem, days);
-      showToast(`Postponed "${rem.title}" to ${nextDate}.`);
-    } catch (err) {
-      showFriendlyError(err, 'Unable to postpone reminder.');
-    }
-  };
+        pushToast(msg, {
+          tone: 'success',
+          undoLabel: 'Undo',
+          onUndo: async () => {
+            await reopenReminder(authUser.uid, { ...snapshot, status: 'completed' });
+            showToast(`Reopened "${snapshot.title}".`, 'info');
+          },
+        });
+      } catch (err) {
+        setReminders((prev) => prev.map((item) => (item.id === rem.id ? snapshot : item)));
+        showFriendlyError(err, 'Unable to complete reminder.');
+      }
+    },
+    [authUser, payments, settings.timezone, pushToast, showToast, showFriendlyError]
+  );
 
-  const handleSnoozeReminder = async (rem: Reminder, hours: number) => {
-    if (!authUser) return;
-    try {
-      const until = new Date(Date.now() + hours * 3600_000).toISOString();
-      await snoozeReminder(authUser.uid, rem.id, until);
-      showToast(`Snoozed "${rem.title}" for ${hours} hours.`);
-    } catch (err) {
-      showFriendlyError(err, 'Unable to snooze reminder.');
-    }
-  };
+  const handleReopenReminder = useCallback(
+    async (rem: Reminder) => {
+      if (!authUser) return;
+      try {
+        await reopenReminder(authUser.uid, rem);
+        showToast(`"${rem.title}" moved back to pending.`, 'info');
+      } catch (err) {
+        showFriendlyError(err, 'Unable to reopen reminder.');
+      }
+    },
+    [authUser, showToast, showFriendlyError]
+  );
 
-  const handleConnectCalendar = async (): Promise<string> => {
+  // Optimistic delete with Undo (re-creates the reminder cleanly)
+  const handleDeleteReminder = useCallback(
+    async (rem: Reminder) => {
+      if (!authUser) return;
+      const snapshot = rem;
+      setReminders((prev) => prev.filter((item) => item.id !== rem.id));
+      if (selectedReminderId === rem.id) {
+        setSelectedReminderId(null);
+      }
+
+      try {
+        await deleteReminderById(authUser.uid, rem.id);
+        pushToast(`Deleted "${snapshot.title}".`, {
+          tone: 'info',
+          undoLabel: 'Undo',
+          onUndo: async () => {
+            await createReminder(
+              authUser.uid,
+              reminderToInput(snapshot, settings.timezone),
+              settings.timezone
+            );
+            showToast(`Restored "${snapshot.title}".`, 'success');
+          },
+        });
+      } catch (err) {
+        setReminders((prev) => [...prev, snapshot]);
+        showFriendlyError(err, 'Unable to delete reminder.');
+      }
+    },
+    [authUser, selectedReminderId, settings.timezone, pushToast, showToast, showFriendlyError]
+  );
+
+  const handlePostponeReminder = useCallback(
+    async (rem: Reminder, days: number) => {
+      if (!authUser) return;
+      try {
+        const nextDate = await postponeReminder(authUser.uid, rem, days);
+        pushToast(`Postponed "${rem.title}" to ${nextDate}.`, {
+          tone: 'info',
+          undoLabel: 'Undo',
+          onUndo: async () => {
+            await updateReminderDetails(
+              authUser.uid,
+              rem.id,
+              { ...reminderToInput(rem, settings.timezone), dueDate: rem.dueDate },
+              { ...rem, dueDate: nextDate },
+              settings.timezone
+            );
+            showToast(`Restored "${rem.title}" to ${rem.dueDate}.`, 'info');
+          },
+        });
+      } catch (err) {
+        showFriendlyError(err, 'Unable to postpone reminder.');
+      }
+    },
+    [authUser, settings.timezone, pushToast, showToast, showFriendlyError]
+  );
+
+  const handleSnoozeReminder = useCallback(
+    async (rem: Reminder, hours: number) => {
+      if (!authUser) return;
+      try {
+        const until = new Date(Date.now() + hours * 3600_000).toISOString();
+        await snoozeReminder(authUser.uid, rem.id, until);
+        showToast(`Snoozed "${rem.title}" for ${hours} hours.`, 'info');
+      } catch (err) {
+        showFriendlyError(err, 'Unable to snooze reminder.');
+      }
+    },
+    [authUser, showToast, showFriendlyError]
+  );
+
+  const handleConnectCalendar = useCallback(async (): Promise<string> => {
     if (!authUser) return 'Please sign in first.';
     setConnectingCalendar(true);
     try {
@@ -496,22 +662,22 @@ function MyReminderWorkspace() {
         setBannerDismissed(false);
         void syncAllRemindersToCalendar(reminders, settings, { onlyPendingOrFailed: true });
       }
-      showToast(res.message);
+      showToast(res.message, res.connected ? 'success' : 'warning');
       return res.message;
     } finally {
       setConnectingCalendar(false);
     }
-  };
+  }, [authUser, reminders, settings, showToast]);
 
-  const handleSyncAllCalendar = async (): Promise<string> => {
+  const handleSyncAllCalendar = useCallback(async (): Promise<string> => {
     const res = await syncAllRemindersToCalendar(reminders, settings);
     const msg =
       res.queued > 0
         ? `Synced ${res.queued} reminder${res.queued === 1 ? '' : 's'} with Google Calendar.`
         : 'All eligible reminders are already up to date.';
-    showToast(msg);
+    showToast(msg, 'success');
     return msg;
-  };
+  }, [reminders, settings, showToast]);
 
   const handleResyncAllCalendar = async (options?: {
     onProgress?: (progress: BulkSyncProgress) => void;
@@ -519,7 +685,7 @@ function MyReminderWorkspace() {
   }): Promise<string> => {
     if (!authUser) return 'Please sign in first.';
     const res = await resyncAllRemindersWithCalendar(authUser.uid, reminders, settings, options);
-    showToast(res.message);
+    showToast(res.message, 'info');
     return res.message;
   };
 
@@ -532,7 +698,7 @@ function MyReminderWorkspace() {
       return { ok: false, changes: [], message: 'Please sign in first.' };
     }
     const res = await pullChangesFromGoogleCalendar(authUser.uid, reminders, settings);
-    showToast(res.message);
+    showToast(res.message, res.ok ? 'success' : 'warning');
     return res;
   };
 
@@ -549,16 +715,21 @@ function MyReminderWorkspace() {
       res.queued > 0
         ? `Retried ${res.queued} pending or failed calendar sync${res.queued === 1 ? '' : 's'}.`
         : 'No failed calendar syncs to retry.';
-    showToast(msg);
+    showToast(msg, 'info');
     return msg;
   };
 
   const handleRemoveAllCalendarEvents = async (): Promise<string> => {
     if (!authUser) return 'Please sign in first.';
     const res = await removeAllMyReminderCalendarEvents(authUser.uid, reminders, settings);
-    showToast(res.message);
+    showToast(res.message, 'info');
     return res.message;
   };
+
+  const handleSignOut = useCallback(async () => {
+    resetCalendarSyncOnSignOut();
+    await signOut(auth);
+  }, []);
 
   const overdueCount = useMemo(
     () => reminders.filter((r) => r.status === 'pending' && diffCalendarDays(todayIso, r.dueDate) < 0).length,
@@ -570,14 +741,20 @@ function MyReminderWorkspace() {
     [notificationLogs]
   );
 
-  const toggleQuickTheme = () => {
+  const activeCategoryCount = useMemo(() => {
+    const set = new Set<string>(reminders.map((r) => r.category));
+    customCategories.forEach((c) => set.add(c.name));
+    return Math.max(5, set.size);
+  }, [reminders, customCategories]);
+
+  const toggleQuickTheme = useCallback(() => {
     if (!authUser) return;
     const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
     setSettings((prev) => ({ ...prev, theme: nextTheme }));
     void updateUserSettingsData(authUser.uid, { theme: nextTheme }).catch((err) =>
       showFriendlyError(err, 'Unable to save theme preference.')
     );
-  };
+  }, [authUser, settings.theme, showFriendlyError]);
 
   const globalSyncStatus = useMemo(
     () => deriveGlobalSyncStatus(calendarState, isOnline),
@@ -595,9 +772,13 @@ function MyReminderWorkspace() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
-        <div className="flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
-          <CalendarCheck2 className="w-5 h-5 text-blue-600 animate-pulse" />
+      <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center">
+        <div className="surface-card px-6 py-4 flex items-center gap-3 text-sm font-medium text-[var(--text-secondary)]">
+          <div className="flex items-end gap-[3px] h-4" aria-hidden="true">
+            <span className="w-[3.5px] h-2.5 rounded-full bg-[var(--accent-primary)]" />
+            <span className="w-[3.5px] h-4 rounded-full bg-[var(--accent-sky)]" />
+            <span className="w-[3.5px] h-3 rounded-full bg-[var(--accent-primary)] opacity-70" />
+          </div>
           <span>Loading MyReminder...</span>
         </div>
       </div>
@@ -609,576 +790,280 @@ function MyReminderWorkspace() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
-      {/* Desktop Left Sidebar (256px) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 z-30">
-        <div className="h-14 px-5 flex items-center gap-2.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center">
-            <CalendarCheck2 className="w-4 h-4" />
-          </div>
-          <span className="text-base font-bold tracking-tight">MyReminder</span>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label}>
-              <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                {group.label}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = activePage === item.id;
-                  const badgeCount =
-                    item.id === 'overdue'
-                      ? overdueCount
-                      : item.id === 'notifications'
-                        ? unreadNotificationsCount
-                        : 0;
-
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => navigate(item.id)}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      {badgeCount > 0 && (
-                        <span
-                          className={`text-xs font-mono tabular-nums font-semibold ${
-                            item.id === 'overdue'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-blue-600 dark:text-blue-400'
-                          }`}
-                        >
-                          {badgeCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        <div className="p-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
-          <PWAInstallButton compact />
-          <button
-            type="button"
-            onClick={() => navigate('profile')}
-            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
-          >
-            {profile?.photoURL ? (
-              <img
-                src={profile.photoURL}
-                alt={profile.displayName}
-                referrerPolicy="no-referrer"
-                className="w-7 h-7 rounded-full object-cover shrink-0"
-              />
-            ) : (
-              <div className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                {(profile?.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {profile?.displayName || authUser.displayName || 'My Account'}
-              </div>
-              <div className="text-[11px] text-slate-400 truncate">{authUser.email}</div>
-            </div>
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Wrapper */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Compact Top Bar */}
-        <header className="sticky top-0 z-20 h-14 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-4 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden min-w-[40px] min-h-[40px] -ml-1.5 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-
-            <span className="lg:hidden text-base font-bold tracking-tight whitespace-nowrap shrink-0">
-              MyReminder
-            </span>
-
-            <div className="hidden sm:flex items-center relative max-w-md w-full">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
-              <input
-                type="search"
-                value={globalSearch}
-                onChange={(e) => {
-                  setGlobalSearch(e.target.value);
-                  if (e.target.value.trim() && activePage !== 'all-reminders') {
-                    setActivePage('all-reminders');
-                  }
-                }}
-                placeholder="Search reminders, bills, categories, dates..."
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 pl-9 pr-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (globalSyncStatus === 'needs_reconnect') {
-                  void handleConnectCalendar();
-                } else {
-                  navigate('settings');
-                }
+    <>
+      <AppShell
+        activePage={activePage}
+        profile={profile}
+        userEmail={authUser.email}
+        overdueCount={overdueCount}
+        unreadNotificationsCount={unreadNotificationsCount}
+        categoryCount={activeCategoryCount}
+        globalSyncStatus={globalSyncStatus}
+        theme={settings.theme}
+        showReconnectBanner={showReconnectBanner}
+        showConnectBanner={showConnectBanner}
+        pendingSyncCount={calendarState.pendingCount}
+        connectingCalendar={connectingCalendar}
+        toasts={toasts}
+        onDismissToast={dismissToast}
+        onNavigate={(page) => navigate(page)}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onAddReminder={() => openQuickAdd(todayIso)}
+        onConnectCalendar={() => void handleConnectCalendar()}
+        onDismissConnectBanner={() => setBannerDismissed(true)}
+        onToggleTheme={toggleQuickTheme}
+        onSignOut={handleSignOut}
+      >
+        <ErrorBoundary key={activePage} section={activePage} inline>
+          {activePage === 'dashboard' && (
+            <DashboardPage
+              firstName={firstName}
+              reminders={reminders}
+              customCategories={customCategories}
+              settings={settings}
+              todayIso={todayIso}
+              loading={!remindersLoaded}
+              onNavigate={navigate}
+              onSelectReminder={(rem) => setSelectedReminderId(rem.id)}
+              onRescheduleReminder={handleRescheduleReminder}
+              onComplete={handleCompleteReminder}
+              onPostpone={handlePostponeReminder}
+              onSnooze={handleSnoozeReminder}
+              onCreateFromAssistant={async (input) => {
+                await handleSaveReminder(input, undefined, { stayOnPage: true });
               }}
-              className={`hidden md:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                globalSyncStatus === 'synced'
-                  ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                  : globalSyncStatus === 'syncing'
-                    ? 'border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
-                    : globalSyncStatus === 'needs_reconnect'
-                      ? 'border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-              title={
-                globalSyncStatus === 'needs_reconnect'
-                  ? 'Click to reconnect Google Calendar'
-                  : 'Google Calendar sync status'
+              onOpenQuickAdd={openQuickAdd}
+            />
+          )}
+
+          {activePage === 'add-reminder' && (
+            <ReminderFormPage
+              editingReminder={editingReminder}
+              prefillDate={prefillDate}
+              prefillIsPayment={prefillIsPayment}
+              todayIso={todayIso}
+              settings={settings}
+              customCategories={customCategories}
+              onSave={(input, existingId) => handleSaveReminder(input, existingId)}
+              onCancel={() => {
+                setEditingReminder(null);
+                setActivePage('dashboard');
+              }}
+            />
+          )}
+
+          {(activePage === 'all-reminders' ||
+            activePage === 'upcoming' ||
+            activePage === 'overdue' ||
+            activePage === 'completed') && (
+            <RemindersListPage
+              mode={
+                activePage === 'all-reminders'
+                  ? 'all'
+                  : activePage === 'upcoming'
+                    ? 'upcoming'
+                    : activePage === 'overdue'
+                      ? 'overdue'
+                      : 'completed'
               }
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  globalSyncStatus === 'synced'
-                    ? 'bg-emerald-500'
-                    : globalSyncStatus === 'syncing'
-                      ? 'bg-blue-500 animate-pulse'
-                      : globalSyncStatus === 'needs_reconnect'
-                        ? 'bg-amber-500'
-                        : 'bg-slate-400'
-                }`}
-              />
-              <span>
-                {globalSyncStatus === 'synced'
-                  ? 'Synced'
-                  : globalSyncStatus === 'syncing'
-                    ? 'Syncing'
-                    : globalSyncStatus === 'needs_reconnect'
-                      ? 'Needs reconnect'
-                      : 'Offline'}
-              </span>
-            </button>
+              reminders={reminders}
+              settings={settings}
+              customCategories={customCategories}
+              todayIso={todayIso}
+              globalSearch={globalSearch}
+              onAddNew={() => navigate('add-reminder')}
+              onComplete={handleCompleteReminder}
+              onReopen={handleReopenReminder}
+              onEdit={(rem) => setSelectedReminderId(rem.id)}
+              onDelete={handleDeleteReminder}
+              onPostpone={handlePostponeReminder}
+              onSnooze={handleSnoozeReminder}
+            />
+          )}
 
-            <button
-              type="button"
-              onClick={toggleQuickTheme}
-              className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Toggle dark mode"
-              title="Toggle light/dark theme"
-            >
-              {settings.theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
+          {(activePage === 'calendar' || activePage === 'weekly') && (
+            <CalendarPage
+              mode={activePage === 'calendar' ? 'monthly' : 'weekly'}
+              reminders={reminders}
+              customCategories={customCategories}
+              settings={settings}
+              todayIso={todayIso}
+              initialSelectedDate={calendarFocusDate}
+              loading={!remindersLoaded}
+              onAddOnDate={(iso) => openQuickAdd(iso)}
+              onSelectReminder={(rem) => setSelectedReminderId(rem.id)}
+              onRescheduleReminder={handleRescheduleReminder}
+              onViewAll={() => navigate('all-reminders')}
+            />
+          )}
 
-            <button
-              type="button"
-              onClick={() => setQuickAddOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span className="hidden sm:inline">Quick Add</span>
-            </button>
-          </div>
-        </header>
+          {activePage === 'payments' && (
+            <PaymentsPage
+              payments={payments}
+              settings={settings}
+              todayIso={todayIso}
+              onCreatePayment={async (input) => {
+                await createPaymentRecord(authUser.uid, input);
+                showToast('Payment recorded.', 'success');
+              }}
+              onUpdatePayment={async (id, input) => {
+                await updatePaymentRecord(authUser.uid, id, input);
+                showToast('Payment updated.', 'success');
+              }}
+              onTogglePaid={async (pay, nextStatus) => {
+                await togglePaymentRecordStatus(
+                  authUser.uid,
+                  pay.id,
+                  nextStatus,
+                  todayIso,
+                  pay.paymentReference
+                );
+                showToast(
+                  nextStatus === 'paid'
+                    ? `Marked "${pay.title}" as paid.`
+                    : `Marked "${pay.title}" as pending.`,
+                  'success'
+                );
+              }}
+              onDeletePayment={async (id) => {
+                await deletePaymentRecordById(authUser.uid, id);
+                showToast('Payment record deleted.', 'info');
+              }}
+            />
+          )}
 
-        {/* Non-intrusive Google Calendar Reconnect / Connect Banner */}
-        {(showReconnectBanner || showConnectBanner) && (
-          <div
-            role="status"
-            className="border-b border-blue-200 dark:border-blue-900/70 bg-blue-50/80 dark:bg-blue-950/40 px-4 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950 dark:text-blue-100"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <CalendarCheck2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span>
-                {showReconnectBanner
-                  ? `Google Calendar sync paused — reconnect to resume automatic event syncing${
-                      calendarState.pendingCount > 0 ? ` (${calendarState.pendingCount} pending)` : ''
-                    }.`
-                  : 'Connect Google Calendar so every task and payment automatically appears on your calendar with 7-day reminders.'}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={connectingCalendar}
-                onClick={() => void handleConnectCalendar()}
-                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-              >
-                {connectingCalendar
-                  ? 'Connecting...'
-                  : showReconnectBanner
-                    ? 'Reconnect Google Calendar'
-                    : 'Connect Google Calendar'}
-              </button>
-              {showConnectBanner && (
-                <button
-                  type="button"
-                  onClick={() => setBannerDismissed(true)}
-                  className="p-1 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer"
-                  aria-label="Dismiss Google Calendar banner"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Toast Notification */}
-        {toast && (
-          <div
-            role="status"
-            className="fixed top-16 right-4 z-50 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-4 py-2.5 text-xs font-medium shadow-lg"
-          >
-            {toast}
-          </div>
-        )}
-
-        {/* Active Page Canvas (Per-Route Error Boundary) */}
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          <ErrorBoundary key={activePage} section={activePage} inline>
-            {activePage === 'dashboard' && (
-              <DashboardPage
-                reminders={reminders}
-                notificationLogs={notificationLogs}
-                settings={settings}
-                todayIso={todayIso}
-                onNavigate={navigate}
-                onComplete={handleCompleteReminder}
-                onReopen={handleReopenReminder}
-                onEdit={(rem) => {
-                  setEditingReminder(rem);
-                  setActivePage('add-reminder');
-                }}
-                onDelete={handleDeleteReminder}
-                onPostpone={handlePostponeReminder}
-                onSnooze={handleSnoozeReminder}
-              />
-            )}
-
-            {activePage === 'add-reminder' && (
-              <ReminderFormPage
-                editingReminder={editingReminder}
-                prefillDate={prefillDate}
-                prefillIsPayment={prefillIsPayment}
-                todayIso={todayIso}
-                settings={settings}
-                customCategories={customCategories}
-                onSave={handleSaveReminder}
-                onCancel={() => {
-                  setEditingReminder(null);
-                  setActivePage('dashboard');
-                }}
-              />
-            )}
-
-            {(activePage === 'all-reminders' ||
-              activePage === 'upcoming' ||
-              activePage === 'overdue' ||
-              activePage === 'completed') && (
-              <RemindersListPage
-                mode={
-                  activePage === 'all-reminders'
-                    ? 'all'
-                    : activePage === 'upcoming'
-                      ? 'upcoming'
-                      : activePage === 'overdue'
-                        ? 'overdue'
-                        : 'completed'
+          {activePage === 'notifications' && (
+            <NotificationsPage
+              logs={notificationLogs}
+              settings={settings}
+              calendarState={calendarState}
+              onRunEngineNow={runEngineNow}
+              onConnectCalendar={handleConnectCalendar}
+              onSyncAllCalendar={handleSyncAllCalendar}
+              onMarkRead={async (logId) => {
+                await markNotificationRead(authUser.uid, logId, true);
+              }}
+              onMarkAllRead={async () => {
+                for (const l of notificationLogs.filter((n) => !n.read)) {
+                  await markNotificationRead(authUser.uid, l.id, true);
                 }
-                reminders={reminders}
-                settings={settings}
-                customCategories={customCategories}
-                todayIso={todayIso}
-                globalSearch={globalSearch}
-                onAddNew={() => navigate('add-reminder')}
-                onComplete={handleCompleteReminder}
-                onReopen={handleReopenReminder}
-                onEdit={(rem) => {
-                  setEditingReminder(rem);
-                  setActivePage('add-reminder');
-                }}
-                onDelete={handleDeleteReminder}
-                onPostpone={handlePostponeReminder}
-                onSnooze={handleSnoozeReminder}
-              />
-            )}
+                showToast('All notifications marked read.', 'success');
+              }}
+              onSnoozeLog={async (logId, hours) => {
+                const until = new Date(Date.now() + hours * 3600_000).toISOString();
+                await snoozeNotificationLog(authUser.uid, logId, until);
+                showToast('Notification snoozed.', 'info');
+              }}
+              onRetryLog={async (log) => {
+                const res = await retryNotificationLog(authUser.uid, log);
+                showToast(res.detail, 'info');
+              }}
+            />
+          )}
 
-            {(activePage === 'calendar' || activePage === 'weekly') && (
-              <CalendarPage
-                mode={activePage === 'calendar' ? 'monthly' : 'weekly'}
-                reminders={reminders}
-                settings={settings}
-                todayIso={todayIso}
-                initialSelectedDate={calendarFocusDate}
-                onAddOnDate={(iso) => navigate('add-reminder', { prefillDate: iso })}
-                onComplete={handleCompleteReminder}
-                onReopen={handleReopenReminder}
-                onEdit={(rem) => {
-                  setEditingReminder(rem);
-                  setActivePage('add-reminder');
-                }}
-                onDelete={handleDeleteReminder}
-                onPostpone={handlePostponeReminder}
-                onSnooze={handleSnoozeReminder}
-              />
-            )}
+          {activePage === 'reports' && (
+            <ReportsPage
+              reminders={reminders}
+              payments={payments}
+              settings={settings}
+              todayIso={todayIso}
+            />
+          )}
 
-            {activePage === 'payments' && (
-              <PaymentsPage
-                payments={payments}
-                settings={settings}
-                todayIso={todayIso}
-                onCreatePayment={async (input) => {
-                  await createPaymentRecord(authUser.uid, input);
-                  showToast('Payment recorded.');
-                }}
-                onUpdatePayment={async (id, input) => {
-                  await updatePaymentRecord(authUser.uid, id, input);
-                  showToast('Payment updated.');
-                }}
-                onTogglePaid={async (pay, nextStatus) => {
-                  await togglePaymentRecordStatus(
-                    authUser.uid,
-                    pay.id,
-                    nextStatus,
-                    todayIso,
-                    pay.paymentReference
-                  );
-                  showToast(
-                    nextStatus === 'paid'
-                      ? `Marked "${pay.title}" as paid.`
-                      : `Marked "${pay.title}" as pending.`
-                  );
-                }}
-                onDeletePayment={async (id) => {
-                  await deletePaymentRecordById(authUser.uid, id);
-                  showToast('Payment record deleted.');
-                }}
-              />
-            )}
+          {(activePage === 'profile' || activePage === 'settings') && (
+            <ProfileSettingsPage
+              mode={activePage}
+              profile={profile}
+              settings={settings}
+              devices={devices}
+              customCategories={customCategories}
+              reminders={reminders}
+              payments={payments}
+              calendarState={calendarState}
+              onSaveProfile={async (updates) => {
+                await updateUserProfileData(authUser.uid, updates);
+              }}
+              onSaveSettings={async (updates) => {
+                await updateUserSettingsData(authUser.uid, updates);
+              }}
+              onAddCategory={async (name, kind, color) => {
+                await createCustomCategory(authUser.uid, name, kind, color);
+              }}
+              onDeleteCategory={async (id) => {
+                await deleteCustomCategory(authUser.uid, id);
+              }}
+              onRemoveDevice={async (id) => {
+                await deleteDeviceRecord(authUser.uid, id);
+              }}
+              onRestoreBackup={(
+                jsonText: string,
+                options?: { onProgress?: (progress: RestoreProgress) => void; signal?: AbortSignal }
+              ) =>
+                restoreUserBackupJson(authUser.uid, jsonText, {
+                  settings,
+                  onProgress: options?.onProgress,
+                  signal: options?.signal,
+                })
+              }
+              onConnectCalendar={handleConnectCalendar}
+              onSyncAllCalendar={handleSyncAllCalendar}
+              onResyncAllCalendar={handleResyncAllCalendar}
+              onPullCalendarChanges={handlePullCalendarChanges}
+              onApplyPulledCalendarChange={handleApplyPulledCalendarChange}
+              onRetryFailedCalendar={handleRetryFailedCalendar}
+              onDisconnectCalendar={disconnectGoogleCalendar}
+              onRemoveAllCalendarEvents={handleRemoveAllCalendarEvents}
+              onSignOut={handleSignOut}
+            />
+          )}
+        </ErrorBoundary>
+      </AppShell>
 
-            {activePage === 'notifications' && (
-              <NotificationsPage
-                logs={notificationLogs}
-                settings={settings}
-                calendarState={calendarState}
-                onRunEngineNow={runEngineNow}
-                onConnectCalendar={handleConnectCalendar}
-                onSyncAllCalendar={handleSyncAllCalendar}
-                onMarkRead={async (logId) => {
-                  await markNotificationRead(authUser.uid, logId, true);
-                }}
-                onMarkAllRead={async () => {
-                  for (const l of notificationLogs.filter((n) => !n.read)) {
-                    await markNotificationRead(authUser.uid, l.id, true);
-                  }
-                  showToast('All notifications marked read.');
-                }}
-                onSnoozeLog={async (logId, hours) => {
-                  const until = new Date(Date.now() + hours * 3600_000).toISOString();
-                  await snoozeNotificationLog(authUser.uid, logId, until);
-                  showToast('Notification snoozed.');
-                }}
-                onRetryLog={async (log) => {
-                  const res = await retryNotificationLog(authUser.uid, log);
-                  showToast(res.detail);
-                }}
-              />
-            )}
+      <CommandPalette
+        open={commandPaletteOpen}
+        reminders={reminders}
+        dateFormat={settings.dateFormat}
+        theme={settings.theme}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectReminder={(rem) => setSelectedReminderId(rem.id)}
+        onNavigate={(page) => navigate(page)}
+        onAddReminder={() => openQuickAdd(todayIso)}
+        onToggleTheme={toggleQuickTheme}
+        onSyncCalendar={() => void handleSyncAllCalendar()}
+      />
 
-            {activePage === 'reports' && (
-              <ReportsPage
-                reminders={reminders}
-                payments={payments}
-                settings={settings}
-                todayIso={todayIso}
-              />
-            )}
-
-            {(activePage === 'profile' || activePage === 'settings') && (
-              <ProfileSettingsPage
-                mode={activePage}
-                profile={profile}
-                settings={settings}
-                devices={devices}
-                customCategories={customCategories}
-                reminders={reminders}
-                payments={payments}
-                calendarState={calendarState}
-                onSaveProfile={async (updates) => {
-                  await updateUserProfileData(authUser.uid, updates);
-                }}
-                onSaveSettings={async (updates) => {
-                  await updateUserSettingsData(authUser.uid, updates);
-                }}
-                onAddCategory={async (name, kind, color) => {
-                  await createCustomCategory(authUser.uid, name, kind, color);
-                }}
-                onDeleteCategory={async (id) => {
-                  await deleteCustomCategory(authUser.uid, id);
-                }}
-                onRemoveDevice={async (id) => {
-                  await deleteDeviceRecord(authUser.uid, id);
-                }}
-                onRestoreBackup={(
-                  jsonText: string,
-                  options?: { onProgress?: (progress: RestoreProgress) => void; signal?: AbortSignal }
-                ) =>
-                  restoreUserBackupJson(authUser.uid, jsonText, {
-                    settings,
-                    onProgress: options?.onProgress,
-                    signal: options?.signal,
-                  })
-                }
-                onConnectCalendar={handleConnectCalendar}
-                onSyncAllCalendar={handleSyncAllCalendar}
-                onResyncAllCalendar={handleResyncAllCalendar}
-                onPullCalendarChanges={handlePullCalendarChanges}
-                onApplyPulledCalendarChange={handleApplyPulledCalendarChange}
-                onRetryFailedCalendar={handleRetryFailedCalendar}
-                onDisconnectCalendar={disconnectGoogleCalendar}
-                onRemoveAllCalendarEvents={handleRemoveAllCalendarEvents}
-                onSignOut={async () => {
-                  resetCalendarSyncOnSignOut();
-                  await signOut(auth);
-                }}
-              />
-            )}
-          </ErrorBoundary>
-        </main>
-      </div>
-
-      {/* Mobile Drawer for all 13 pages */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <div className="relative w-72 max-w-[85vw] bg-white dark:bg-slate-900 h-full flex flex-col border-r border-slate-200 dark:border-slate-800 z-10">
-            <div className="h-14 px-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
-              <span className="font-bold text-base">MyReminder</span>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="p-2 rounded-lg text-slate-500"
-                aria-label="Close menu"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-4">
-              {NAV_GROUPS.map((group) => (
-                <div key={group.label}>
-                  <div className="px-2.5 mb-1 text-[11px] font-semibold text-slate-400">{group.label}</div>
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = activePage === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => navigate(item.id)}
-                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium ${
-                          active
-                            ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                            : 'text-slate-700 dark:text-slate-200'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mobile Fixed Bottom Navigation */}
-      <nav
-        aria-label="Mobile bottom navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
-      >
-        <div className="grid grid-cols-5 h-14 items-center">
-          {(
-            [
-              { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-              { id: 'calendar', label: 'Calendar', icon: Calendar },
-              { id: 'payments', label: 'Payments', icon: CreditCard },
-              { id: 'notifications', label: 'Alerts', icon: Bell },
-              { id: 'settings', label: 'Settings', icon: Settings },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = activePage === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => navigate(tab.id)}
-                className={`flex flex-col items-center justify-center min-h-[44px] ${
-                  active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px] font-medium mt-0.5">{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-
-      {/* Floating Quick-Add Action Button */}
-      <button
-        type="button"
-        onClick={() => setQuickAddOpen(true)}
-        aria-label="Quick add reminder"
-        title="Quick Add Reminder"
-        className="fixed bottom-18 right-4 lg:bottom-6 lg:right-6 z-40 w-12 h-12 rounded-full bg-blue-600 text-white shadow-lg shadow-blue-600/25 hover:bg-blue-700 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
-      >
-        <Plus className="w-6 h-6" />
-      </button>
+      <EventDrawer
+        reminder={selectedReminder}
+        todayIso={todayIso}
+        settings={settings}
+        customCategories={customCategories}
+        onClose={() => setSelectedReminderId(null)}
+        onSave={async (input, existingId) => {
+          await handleSaveReminder(input, existingId, { stayOnPage: true });
+        }}
+        onComplete={handleCompleteReminder}
+        onReopen={handleReopenReminder}
+        onPostpone={handlePostponeReminder}
+        onSnooze={handleSnoozeReminder}
+        onDelete={handleDeleteReminder}
+        onOpenFullEditor={(rem) => {
+          setEditingReminder(rem);
+          setActivePage('add-reminder');
+        }}
+      />
 
       <QuickAddModal
         open={quickAddOpen}
+        initialDate={quickAddDate}
         todayIso={todayIso}
         settings={settings}
         onClose={() => setQuickAddOpen(false)}
         onQuickSave={async (input) => {
-          await createReminder(authUser.uid, input, settings.timezone);
-          showToast(`Added "${input.title}".`);
+          await handleSaveReminder(input, undefined, { stayOnPage: true });
         }}
-        onOpenFullForm={() => navigate('add-reminder')}
+        onOpenFullForm={() => navigate('add-reminder', { prefillDate: quickAddDate })}
       />
-
-      <OfflineIndicator />
-      <PWAUpdateBanner />
-    </div>
+    </>
   );
 }
 

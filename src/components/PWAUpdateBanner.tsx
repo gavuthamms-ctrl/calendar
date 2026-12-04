@@ -18,13 +18,13 @@ export const PWAUpdateBanner: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-50 rounded-xl border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-lg flex items-center justify-between gap-3"
+      className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-50 rounded-2xl border border-[var(--accent-primary-border)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-popover)] flex items-center justify-between gap-3"
     >
       <div className="min-w-0">
-        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+        <p className="text-xs font-semibold text-[var(--text-primary)]">
           New version available
         </p>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+        <p className="text-[11px] text-[var(--text-muted)]">
           Refresh to load the latest updates and fixes.
         </p>
       </div>
@@ -32,18 +32,18 @@ export const PWAUpdateBanner: React.FC = () => {
         <button
           type="button"
           onClick={() => void updateServiceWorker(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+          className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
         >
-          <RefreshCw className="w-3.5 h-3.5" />
+          <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.75} />
           <span>Refresh</span>
         </button>
         <button
           type="button"
           onClick={() => setNeedRefresh(false)}
           aria-label="Dismiss update banner"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+          className="min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
         >
-          <X className="w-3.5 h-3.5" />
+          <X className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
       </div>
     </div>

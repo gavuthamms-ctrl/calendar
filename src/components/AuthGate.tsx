@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
-  CalendarCheck2,
   CheckCircle2,
   ExternalLink,
   ShieldCheck,
@@ -59,11 +58,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-8">
-        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white">
-            <CalendarCheck2 className="w-4.5 h-4.5" />
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col">
+      <header className="w-full max-w-6xl mx-auto px-6 py-6 flex items-center justify-between gap-8">
+        <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+          <div className="w-10 h-10 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)] flex items-center justify-center">
+            <div className="flex items-end gap-[3px] h-4" aria-hidden="true">
+              <span className="w-[3.5px] h-2.5 rounded-full bg-[var(--accent-primary)]" />
+              <span className="w-[3.5px] h-4 rounded-full bg-[var(--accent-sky)]" />
+              <span className="w-[3.5px] h-3 rounded-full bg-[var(--accent-primary)] opacity-70" />
+            </div>
           </div>
           <span className="text-lg font-bold tracking-tight">MyReminder</span>
         </div>
@@ -72,56 +75,56 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-10 lg:py-16 grid lg:grid-cols-12 gap-12 items-center">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-8 lg:py-16 grid lg:grid-cols-12 gap-12 items-center">
         <div className="lg:col-span-7 space-y-6">
           <h1
-            className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 dark:text-slate-50 leading-tight max-w-2xl"
+            className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-[var(--text-primary)] leading-[1.15] max-w-2xl"
             style={{ textWrap: 'balance' }}
           >
             Never miss an insurance renewal, EMI, utility bill, or personal commitment.
           </h1>
-          <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-            MyReminder organizes your monthly payments and everyday tasks in one calm workspace, automatically
-            syncs every reminder to your Google Calendar with 7-day alerts, and keeps every device in sync.
+          <p className="text-base text-[var(--text-secondary)] leading-relaxed max-w-xl">
+            MyReminder organizes your planned timeline, recurring payments, and everyday tasks in one calm
+            workspace—automatically syncing every reminder to your Google Calendar with 7-day countdown alerts.
           </p>
 
-          <div className="pt-2 grid sm:grid-cols-3 gap-6 border-t border-slate-200 dark:border-slate-800">
-            <div className="pt-4 space-y-1.5">
-              <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
-                <BellRing className="w-4 h-4 shrink-0" />
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">Google Calendar Sync</span>
+          <div className="pt-4 grid sm:grid-cols-3 gap-6 border-t border-[var(--border-subtle)]">
+            <div className="pt-3 space-y-1.5">
+              <div className="flex items-center gap-2 text-[var(--accent-primary)]">
+                <BellRing className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                <span className="text-sm font-semibold text-[var(--text-primary)]">Google Calendar Sync</span>
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Every task and payment is automatically added to Google Calendar with 7, 5, 3, and 1-day alerts.
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Every task and payment is automatically synced to Google Calendar with 7, 5, 3, and 1-day alerts.
               </p>
             </div>
-            <div className="pt-4 space-y-1.5">
-              <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-                <Smartphone className="w-4 h-4 shrink-0" />
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">Cross-Device PWA</span>
+            <div className="pt-3 space-y-1.5">
+              <div className="flex items-center gap-2 text-[var(--accent-sky)]">
+                <Smartphone className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                <span className="text-sm font-semibold text-[var(--text-primary)]">Cross-Device PWA</span>
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Install on Android, iPhone, Windows, or macOS with real-time cloud synchronization.
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Install on Android, iPhone, Windows, or macOS with offline-first queueing and cloud sync.
               </p>
             </div>
-            <div className="pt-4 space-y-1.5">
-              <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">Private Ledger</span>
+            <div className="pt-3 space-y-1.5">
+              <div className="flex items-center gap-2 text-[var(--accent-emerald)]">
+                <ShieldCheck className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                <span className="text-sm font-semibold text-[var(--text-primary)]">Private Ledger</span>
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Your reminders and payment records are strictly scoped to your authenticated account.
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Your reminders and payment records are strictly scoped to your authenticated Google account.
               </p>
             </div>
           </div>
         </div>
 
         <div className="lg:col-span-5">
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 sm:p-8 shadow-sm">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+          <div className="surface-card p-7 sm:p-8">
+            <h2 className="text-xl font-semibold text-[var(--text-primary)]">
               Sign in to your workspace
             </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            <p className="mt-2 text-sm text-[var(--text-secondary)]">
               Sign in with Google to sync reminders, recurring payments, and automatically create events on
               your Google Calendar.
             </p>
@@ -129,15 +132,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
             {inAppBrowser.isInApp && (
               <div
                 role="alert"
-                className="mt-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-2"
+                className="mt-4 rounded-2xl border border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] p-3.5 text-xs text-[var(--accent-amber-text)] space-y-2"
               >
                 <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
                   <div>
-                    <p className="font-semibold">
-                      Open in Chrome or Safari to sign in
-                    </p>
-                    <p className="mt-1 text-amber-800 dark:text-amber-300 leading-relaxed">
+                    <p className="font-semibold">Open in Chrome or Safari to sign in</p>
+                    <p className="mt-1 opacity-90 leading-relaxed">
                       Google blocks sign-in inside the {inAppBrowser.appName || 'in-app'} browser. Tap the
                       menu icon and choose &ldquo;Open in Chrome&rdquo; or &ldquo;Open in Safari&rdquo;.
                     </p>
@@ -146,9 +147,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
                 <button
                   type="button"
                   onClick={handleCopyCurrentUrl}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+                  className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent-amber-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.75} />
                   <span>{copiedUrl ? 'Link copied — paste in Chrome/Safari' : 'Copy app link'}</span>
                 </button>
               </div>
@@ -157,7 +158,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
             {(error || initialError) && (
               <div
                 role="alert"
-                className="mt-4 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+                className="mt-4 rounded-xl border border-[var(--accent-rose-border)] bg-[var(--accent-rose-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--accent-rose-text)]"
               >
                 {error || initialError}
               </div>
@@ -167,7 +168,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
               type="button"
               onClick={handleGoogleSignIn}
               disabled={loading || inAppBrowser.isInApp}
-              className="mt-6 w-full min-h-[46px] inline-flex items-center justify-center gap-3 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
+              className="mt-6 w-full min-h-[48px] inline-flex items-center justify-center gap-3 rounded-2xl bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_18px_rgba(91,91,240,0.28)] disabled:opacity-60 transition-colors cursor-pointer"
             >
               <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -190,17 +191,26 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialError = null }) => {
               <span>{loading ? 'Signing in...' : 'Continue with Google'}</span>
             </button>
 
-            <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 space-y-2.5 text-xs text-slate-500 dark:text-slate-400">
+            <div className="mt-6 pt-5 border-t border-[var(--border-subtle)] space-y-2.5 text-xs text-[var(--text-secondary)]">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <CheckCircle2
+                  className="w-3.5 h-3.5 text-[var(--accent-emerald)] shrink-0"
+                  strokeWidth={1.75}
+                />
                 <span>Requests Google Calendar access so reminders appear automatically on your calendar</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <CheckCircle2
+                  className="w-3.5 h-3.5 text-[var(--accent-emerald)] shrink-0"
+                  strokeWidth={1.75}
+                />
                 <span>Default currency INR (₹) &amp; Asia/Kolkata timezone (customizable anytime)</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <CheckCircle2
+                  className="w-3.5 h-3.5 text-[var(--accent-emerald)] shrink-0"
+                  strokeWidth={1.75}
+                />
                 <span>No banking credentials, card numbers, or OTPs are ever stored</span>
               </div>
             </div>

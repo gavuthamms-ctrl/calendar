@@ -10,11 +10,14 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-20 lg:bottom-4 left-4 right-4 sm:right-auto z-50 flex items-center gap-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/90 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-100 shadow-lg"
+      aria-live="polite"
+      className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:right-auto z-50 flex items-center gap-2.5 rounded-2xl border border-[var(--accent-amber-border)] bg-[var(--bg-surface)] px-4 py-3 text-xs font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)] max-w-md"
     >
-      <WifiOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-      <span>
-        Offline Mode — Showing cached reminders. Cloud and queued Google Calendar updates will sync automatically when online.
+      <span className="w-8 h-8 rounded-xl bg-[var(--accent-amber-soft)] text-[var(--accent-amber-text)] flex items-center justify-center shrink-0">
+        <WifiOff className="w-4 h-4" strokeWidth={1.75} />
+      </span>
+      <span className="leading-snug">
+        You&apos;re offline. Showing cached reminders — edits are queued in IndexedDB and will sync automatically when you reconnect.
       </span>
     </div>
   );

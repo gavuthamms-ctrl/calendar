@@ -24,8 +24,8 @@ export default defineConfig({
         short_name: 'MyReminder',
         description:
           'Track bills, renewals, EMIs, subscriptions, and daily reminders with automatic Google Calendar sync and 7-day countdown alerts.',
-        theme_color: '#2563EB',
-        background_color: '#F8FAFC',
+        theme_color: '#5B5BF0',
+        background_color: '#F3F5F9',
         display: 'standalone',
         start_url: '/',
         scope: '/',
