@@ -1,0 +1,275 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User preferences for notifications, timezone, currency, date format, and theme.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "defaultReminderTime": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "maxLength": 5 },
+        "sevenDayReminderEnabled": { "type": "boolean" },
+        "dailyNotificationEnabled": { "type": "boolean" },
+        "overdueAlertsEnabled": { "type": "boolean" },
+        "emailNotifications": { "type": "boolean" },
+        "pushNotifications": { "type": "boolean" },
+        "inAppNotifications": { "type": "boolean" },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "dateFormat": { "type": "string", "enum": ["DD MMM YYYY", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"] },
+        "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "AUD", "CAD", "SGD"] },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "defaultReminderTime",
+        "sevenDayReminderEnabled",
+        "dailyNotificationEnabled",
+        "overdueAlertsEnabled",
+        "emailNotifications",
+        "pushNotifications",
+        "inAppNotifications",
+        "timezone",
+        "dateFormat",
+        "currency",
+        "theme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Custom reminder or payment category created by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "kind": { "type": "string", "enum": ["payment", "activity"] },
+        "color": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "kind", "color", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Personal reminder or scheduled payment with recurrence and 7-day countdown configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "isPayment": { "type": "boolean" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "AUD", "CAD", "SGD"] },
+        "dueDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "dueTime": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "maxLength": 5 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["pending", "completed", "cancelled"] },
+        "repeatFrequency": { "type": "string", "enum": ["none", "daily", "weekly", "monthly", "quarterly", "half-yearly", "yearly", "custom"] },
+        "customIntervalDays": { "type": "integer" },
+        "recurringSeriesId": { "type": "string", "maxLength": 128 },
+        "occurrenceNumber": { "type": "integer" },
+        "sevenDayReminderEnabled": { "type": "boolean" },
+        "notifyBrowser": { "type": "boolean" },
+        "notifyPush": { "type": "boolean" },
+        "notifyEmail": { "type": "boolean" },
+        "notifyInApp": { "type": "boolean" },
+        "snoozedUntil": { "type": "string", "maxLength": 40 },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "attachmentName": { "type": "string", "maxLength": 160 },
+        "attachmentType": { "type": "string", "maxLength": 80 },
+        "attachmentSize": { "type": "integer" },
+        "attachmentDataUrl": { "type": "string", "maxLength": 280000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "description",
+        "category",
+        "isPayment",
+        "amount",
+        "currency",
+        "dueDate",
+        "dueTime",
+        "priority",
+        "status",
+        "repeatFrequency",
+        "customIntervalDays",
+        "recurringSeriesId",
+        "occurrenceNumber",
+        "sevenDayReminderEnabled",
+        "notifyBrowser",
+        "notifyPush",
+        "notifyEmail",
+        "notifyInApp",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Historical payment record retained permanently for accounting and reporting.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reminderId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "AUD", "CAD", "SGD"] },
+        "dueDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "paymentDate": { "type": "string", "maxLength": 10 },
+        "paymentStatus": { "type": "string", "enum": ["paid", "pending"] },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "reminderId",
+        "title",
+        "category",
+        "amount",
+        "currency",
+        "dueDate",
+        "paymentDate",
+        "paymentStatus",
+        "paymentReference",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NotificationLog": {
+      "title": "NotificationLog",
+      "description": "Deduplicated notification delivery log keyed by reminderId_date_type.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reminderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reminderTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "AUD", "CAD", "SGD"] },
+        "dueDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "notificationDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "notificationType": { "type": "string", "enum": ["countdown_7", "countdown_6", "countdown_5", "countdown_4", "countdown_3", "countdown_2", "countdown_1", "due_today", "overdue", "manual"] },
+        "channel": { "type": "string", "enum": ["in_app", "browser", "push", "email"] },
+        "status": { "type": "string", "enum": ["pending", "sent", "failed", "retried"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "retryCount": { "type": "integer" },
+        "read": { "type": "boolean" },
+        "snoozedUntil": { "type": "string", "maxLength": 40 },
+        "errorDetail": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "reminderId",
+        "reminderTitle",
+        "amount",
+        "currency",
+        "dueDate",
+        "notificationDate",
+        "notificationType",
+        "channel",
+        "status",
+        "message",
+        "retryCount",
+        "read",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Registered browser or mobile PWA device synced to the user account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "browser": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "isStandalone": { "type": "boolean" },
+        "pushEnabled": { "type": "boolean" },
+        "lastSyncAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "deviceName", "platform", "browser", "isStandalone", "pushEnabled", "lastSyncAt", "createdAt", "updatedAt"]
+    },
+    "PushSubscriptionRecord": {
+      "title": "PushSubscriptionRecord",
+      "description": "Saved Web Push API subscription endpoint and encryption keys for a user device.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "endpoint": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "p256dh": { "type": "string", "maxLength": 256 },
+        "authKey": { "type": "string", "maxLength": 256 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "deviceId", "endpoint", "p256dh", "authKey", "active", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User settings and notification preferences."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "User custom reminder and payment categories."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "User reminders and scheduled payments."
+    },
+    "/users/{userId}/payment_history/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Permanent historical payment records."
+    },
+    "/users/{userId}/notification_logs/{logId}": {
+      "schema": { "$ref": "#/entities/NotificationLog" },
+      "description": "Deduplicated notification delivery logs."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Registered user devices for cross-device sync."
+    },
+    "/users/{userId}/push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscriptionRecord" },
+      "description": "Web Push subscriptions for multi-device notifications."
+    }
+  }
+}

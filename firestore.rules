@@ -1,0 +1,467 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function userProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidCurrency(val) {
+      return val is string && val in ['INR', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD'];
+    }
+
+    function isValidIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTime(val) {
+      return val is string && val.size() == 5 && val.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    // Standalone Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'phone', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'defaultReminderTime', 'sevenDayReminderEnabled', 'dailyNotificationEnabled',
+          'overdueAlertsEnabled', 'emailNotifications', 'pushNotifications', 'inAppNotifications',
+          'timezone', 'dateFormat', 'currency', 'theme', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'defaultReminderTime', 'sevenDayReminderEnabled', 'dailyNotificationEnabled',
+          'overdueAlertsEnabled', 'emailNotifications', 'pushNotifications', 'inAppNotifications',
+          'timezone', 'dateFormat', 'currency', 'theme', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidTime(data.defaultReminderTime)
+        && data.sevenDayReminderEnabled is bool
+        && data.dailyNotificationEnabled is bool
+        && data.overdueAlertsEnabled is bool
+        && data.emailNotifications is bool
+        && data.pushNotifications is bool
+        && data.inAppNotifications is bool
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
+        && data.dateFormat is string && data.dateFormat in ['DD MMM YYYY', 'YYYY-MM-DD', 'MM/DD/YYYY', 'DD/MM/YYYY']
+        && isValidCurrency(data.currency)
+        && data.theme is string && data.theme in ['light', 'dark', 'system']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'kind', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'kind', 'color', 'createdAt', 'updatedAt'])
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.kind is string && data.kind in ['payment', 'activity']
+        && data.color is string && data.color.size() >= 1 && data.color.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'description', 'category', 'isPayment', 'amount', 'currency',
+          'dueDate', 'dueTime', 'priority', 'status', 'repeatFrequency', 'customIntervalDays',
+          'recurringSeriesId', 'occurrenceNumber', 'sevenDayReminderEnabled',
+          'notifyBrowser', 'notifyPush', 'notifyEmail', 'notifyInApp', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'category', 'isPayment', 'amount', 'currency',
+          'dueDate', 'dueTime', 'priority', 'status', 'repeatFrequency', 'customIntervalDays',
+          'recurringSeriesId', 'occurrenceNumber', 'sevenDayReminderEnabled',
+          'notifyBrowser', 'notifyPush', 'notifyEmail', 'notifyInApp',
+          'snoozedUntil', 'completedAt', 'notes', 'paymentReference',
+          'attachmentName', 'attachmentType', 'attachmentSize', 'attachmentDataUrl',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.description is string && data.description.size() <= 1000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+        && data.isPayment is bool
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && isValidCurrency(data.currency)
+        && isValidIsoDate(data.dueDate)
+        && isValidTime(data.dueTime)
+        && data.priority is string && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.status is string && data.status in ['pending', 'completed', 'cancelled']
+        && data.repeatFrequency is string && data.repeatFrequency in ['none', 'daily', 'weekly', 'monthly', 'quarterly', 'half-yearly', 'yearly', 'custom']
+        && data.customIntervalDays is int && data.customIntervalDays >= 0 && data.customIntervalDays <= 3650
+        && data.recurringSeriesId is string && data.recurringSeriesId.size() <= 128
+        && data.occurrenceNumber is int && data.occurrenceNumber >= 1 && data.occurrenceNumber <= 10000
+        && data.sevenDayReminderEnabled is bool
+        && data.notifyBrowser is bool
+        && data.notifyPush is bool
+        && data.notifyEmail is bool
+        && data.notifyInApp is bool
+        && (!('snoozedUntil' in data) || (data.snoozedUntil is string && data.snoozedUntil.size() <= 40))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 40))
+        && data.notes is string && data.notes.size() <= 1500
+        && (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 120))
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160))
+        && (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80))
+        && (!('attachmentSize' in data) || (data.attachmentSize is int && data.attachmentSize >= 0 && data.attachmentSize <= 262144))
+        && (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 280000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'reminderId', 'title', 'category', 'amount', 'currency',
+          'dueDate', 'paymentDate', 'paymentStatus', 'paymentReference', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'reminderId', 'title', 'category', 'amount', 'currency',
+          'dueDate', 'paymentDate', 'paymentStatus', 'paymentReference', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.reminderId is string && data.reminderId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && isValidCurrency(data.currency)
+        && isValidIsoDate(data.dueDate)
+        && data.paymentDate is string && (data.paymentDate.size() == 0 || isValidIsoDate(data.paymentDate))
+        && data.paymentStatus is string && data.paymentStatus in ['paid', 'pending']
+        && data.paymentReference is string && data.paymentReference.size() <= 120
+        && data.notes is string && data.notes.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationLog(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'reminderId', 'reminderTitle', 'amount', 'currency', 'dueDate',
+          'notificationDate', 'notificationType', 'channel', 'status', 'message',
+          'retryCount', 'read', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'reminderId', 'reminderTitle', 'amount', 'currency', 'dueDate',
+          'notificationDate', 'notificationType', 'channel', 'status', 'message',
+          'retryCount', 'read', 'snoozedUntil', 'errorDetail', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.reminderId)
+        && data.reminderTitle is string && data.reminderTitle.size() >= 1 && data.reminderTitle.size() <= 160
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && isValidCurrency(data.currency)
+        && isValidIsoDate(data.dueDate)
+        && isValidIsoDate(data.notificationDate)
+        && data.notificationType is string && data.notificationType in [
+          'countdown_7', 'countdown_6', 'countdown_5', 'countdown_4',
+          'countdown_3', 'countdown_2', 'countdown_1', 'due_today', 'overdue', 'manual'
+        ]
+        && data.channel is string && data.channel in ['in_app', 'browser', 'push', 'email']
+        && data.status is string && data.status in ['pending', 'sent', 'failed', 'retried']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.retryCount is int && data.retryCount >= 0 && data.retryCount <= 20
+        && data.read is bool
+        && (!('snoozedUntil' in data) || (data.snoozedUntil is string && data.snoozedUntil.size() <= 40))
+        && (!('errorDetail' in data) || (data.errorDetail is string && data.errorDetail.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDevice(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceName', 'platform', 'browser', 'isStandalone',
+          'pushEnabled', 'lastSyncAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceName', 'platform', 'browser', 'isStandalone',
+          'pushEnabled', 'lastSyncAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 60
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 60
+        && data.isStandalone is bool
+        && data.pushEnabled is bool
+        && data.lastSyncAt is string && data.lastSyncAt.size() >= 1 && data.lastSyncAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPushSubscription(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'endpoint', 'p256dh', 'authKey', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'endpoint', 'p256dh', 'authKey', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.deviceId)
+        && data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 1000
+        && data.p256dh is string && data.p256dh.size() <= 256
+        && data.authKey is string && data.authKey.size() <= 256
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 1: Private User Profiles
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'phone', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // Collection 2: User Settings
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(settingId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(settingId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'defaultReminderTime', 'sevenDayReminderEnabled', 'dailyNotificationEnabled',
+            'overdueAlertsEnabled', 'emailNotifications', 'pushNotifications', 'inAppNotifications',
+            'timezone', 'dateFormat', 'currency', 'theme', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(settingId);
+      }
+
+      // Collection 3: Custom Categories
+      match /categories/{categoryId} {
+        allow get: if isOwner(userId) && isValidId(categoryId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'kind', 'color', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(categoryId);
+      }
+
+      // Collection 4: Reminders
+      match /reminders/{reminderId} {
+        allow get: if isOwner(userId) && isValidId(reminderId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(reminderId)
+          && isValidReminder(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(reminderId)
+          && isValidReminder(incoming(), userId)
+          && existing().status != 'cancelled'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Edit Reminder Details
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'category', 'isPayment', 'amount', 'currency',
+              'dueDate', 'dueTime', 'priority', 'repeatFrequency', 'customIntervalDays',
+              'sevenDayReminderEnabled', 'notifyBrowser', 'notifyPush', 'notifyEmail',
+              'notifyInApp', 'notes', 'paymentReference', 'attachmentName',
+              'attachmentType', 'attachmentSize', 'attachmentDataUrl', 'updatedAt'
+            ])
+            ||
+            // Action: Complete / Reopen / Cancel Reminder
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'completedAt', 'paymentReference', 'updatedAt'
+            ])
+            ||
+            // Action: Postpone or Snooze Reminder
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'dueDate', 'dueTime', 'snoozedUntil', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(reminderId);
+      }
+
+      // Collection 5: Permanent Payment History
+      match /payment_history/{paymentId} {
+        allow get: if isOwner(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(paymentId)
+          && isValidPaymentRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(paymentId)
+          && isValidPaymentRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Edit Payment Record
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'amount', 'currency', 'dueDate',
+              'paymentDate', 'paymentStatus', 'paymentReference', 'notes', 'updatedAt'
+            ])
+            ||
+            // Action: Toggle Paid/Pending Status
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'paymentStatus', 'paymentDate', 'paymentReference', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(paymentId);
+      }
+
+      // Collection 6: Deduplicated Notification Logs
+      match /notification_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(logId)
+          && isValidNotificationLog(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(logId)
+          && isValidNotificationLog(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().reminderId == existing().reminderId
+          && incoming().notificationDate == existing().notificationDate
+          && incoming().notificationType == existing().notificationType
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Mark Read or Snooze
+            incoming().diff(existing()).affectedKeys().hasOnly(['read', 'snoozedUntil', 'updatedAt'])
+            ||
+            // Action: Delivery Status Update / Retry
+            (
+              existing().status != 'sent'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'retryCount', 'errorDetail', 'channel', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(logId);
+      }
+
+      // Collection 7: Registered Devices
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(deviceId)
+          && isValidDevice(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(deviceId)
+          && isValidDevice(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'deviceName', 'platform', 'browser', 'isStandalone', 'pushEnabled', 'lastSyncAt', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(deviceId);
+      }
+
+      // Collection 8: Push Subscriptions
+      match /push_subscriptions/{subId} {
+        allow get: if isOwner(userId) && isValidId(subId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(subId)
+          && isValidPushSubscription(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(subId)
+          && isValidPushSubscription(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['endpoint', 'p256dh', 'authKey', 'active', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(subId);
+      }
+    }
+  }
+}
